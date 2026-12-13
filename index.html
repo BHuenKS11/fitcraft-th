@@ -39,17 +39,21 @@
           <span class="nav-icon">🎯</span>
           <span>ออกแบบหุ่น</span>
         </button>
+        <button class="nav-tab" data-tab="daily">
+          <span class="nav-icon">📅</span>
+          <span>แผนรายวัน (7 วัน)</span>
+        </button>
         <button class="nav-tab" data-tab="workout">
           <span class="nav-icon">🏋️</span>
-          <span>ตารางออกกำลังกาย</span>
+          <span>ตารางฝึก</span>
         </button>
         <button class="nav-tab" data-tab="nutrition">
           <span class="nav-icon">🥗</span>
-          <span>คุมอาหารรายวัน</span>
+          <span>คุมอาหาร</span>
         </button>
         <button class="nav-tab" data-tab="timeline">
           <span class="nav-icon">📈</span>
-          <span>ระยะเวลา & ผลลัพธ์</span>
+          <span>ผลลัพธ์</span>
         </button>
       </nav>
 
@@ -338,15 +342,48 @@
             </p>
           </div>
           <div class="blueprint-actions">
-            <button class="btn btn-white" data-jump="workout">เปิดตารางฝึก 7 วัน</button>
-            <button class="btn btn-glass" data-jump="nutrition">ดูเมนูอาหารรายวัน</button>
-            <button class="btn btn-glass" data-jump="timeline">ดูกราฟผลลัพธ์</button>
+            <button class="btn btn-white" data-jump="daily">📅 เปิดแผนรายวัน 7 วัน</button>
+            <button class="btn btn-glass" data-jump="workout">ดูตารางฝึก</button>
+            <button class="btn btn-glass" data-jump="nutrition">ดูเมนูอาหาร</button>
           </div>
         </div>
       </section>
 
       <!-- ========================================================= -->
-      <!-- TAB 2: WORKOUT PLANNER                                    -->
+      <!-- TAB 2: 7-DAY REAL-CALENDAR DAILY ROUTINE (5PM vs OT 8PM)  -->
+      <!-- ========================================================= -->
+      <section class="tab-panel" id="tab-daily">
+        <div class="section-header">
+          <div>
+            <span class="eyebrow">REAL-TIME 7-DAY SCHEDULE</span>
+            <h2>แผนชีวิตประจำวัน 7 วัน (จ.–อา.) อ้างอิงวันที่ & เวลาจริง</h2>
+            <p class="muted" id="dailyLiveClockText">กำลังโหลดวันที่และเวลาปัจจุบัน...</p>
+          </div>
+          <div class="week-nav-controls">
+            <button type="button" class="btn btn-outline btn-sm" id="prevWeekBtn">◀ สัปดาห์ก่อน</button>
+            <button type="button" class="btn btn-primary btn-sm" id="thisWeekBtn">📅 สัปดาห์นี้</button>
+            <button type="button" class="btn btn-outline btn-sm" id="nextWeekBtn">สัปดาห์หน้า ▶</button>
+          </div>
+        </div>
+
+        <!-- 7-Day Real Calendar Strip (Mon - Sun with actual Thai dates) -->
+        <div class="calendar-week-strip" id="dailyCalendarStrip">
+          <!-- Populated dynamically by app.js -->
+        </div>
+
+        <!-- Selected Day Shift Selector (Normal 17:00 vs OT 20:00 vs Day Off) -->
+        <div class="card shift-banner-card" id="dailyShiftCard">
+          <!-- Populated dynamically by app.js -->
+        </div>
+
+        <!-- Real-Time Hourly Routine Timeline (Morning -> Lunch -> Pre-Workout -> Workout -> Post-Workout -> Dinner -> Sleep) -->
+        <div class="daily-timeline-wrap" id="dailyTimelineWrap">
+          <!-- Populated dynamically by app.js -->
+        </div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- TAB 3: WORKOUT PLANNER                                    -->
       <!-- ========================================================= -->
       <section class="tab-panel" id="tab-workout">
         <div class="section-header">
@@ -413,6 +450,36 @@
             <div class="exercise-list" id="exerciseList">
               <!-- Populated dynamically -->
             </div>
+
+            <!-- Workout History Log Card -->
+            <div class="card history-card" id="workoutHistoryCard">
+              <div class="card-header-inline">
+                <div>
+                  <span class="step-badge">📅 WORKOUT HISTORY</span>
+                  <h3>ประวัติวันที่ออกกำลังกายสำเร็จแล้ว</h3>
+                  <p class="muted small">บันทึกว่าวันที่ไหนเล่นครบแล้ว เพื่อดูความสม่ำเสมอของคุณ</p>
+                </div>
+                <div class="history-stats" id="historyStatsBadges">
+                  <!-- Populated dynamically -->
+                </div>
+              </div>
+
+              <form class="history-log-form" id="workoutLogForm">
+                <div class="input-box">
+                  <label for="workoutLogDate">วันที่ทำ</label>
+                  <input type="date" id="workoutLogDate" required />
+                </div>
+                <div class="input-box input-box--grow">
+                  <label for="workoutLogNote">บันทึกสั้นๆ (ไม่บังคับ)</label>
+                  <input type="text" id="workoutLogNote" placeholder="เช่น ยกเพิ่มได้ 2 กก. เหนื่อยแต่สดชื่นมาก" />
+                </div>
+                <button type="submit" class="btn btn-primary" id="logWorkoutBtn">🏁 บันทึกว่าวันนี้ทำแล้ว</button>
+              </form>
+
+              <div class="history-list" id="workoutHistoryList">
+                <!-- Populated dynamically -->
+              </div>
+            </div>
           </div>
 
           <!-- Sticky Right Panel: Timer & Technique Guide -->
@@ -444,7 +511,10 @@
                 <strong class="num" id="todayProgressText">0 / 0 ท่า</strong>
               </div>
               <p class="muted small" id="todayProgressHint">ติ๊กถูกที่แต่ละท่าเมื่อเล่นครบเซ็ตเพื่อบันทึกความสำเร็จ</p>
-              <button type="button" class="btn btn-outline btn-sm btn-full" id="clearChecksBtn">ล้างเช็คลิสต์วันนี้</button>
+              <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
+                <button type="button" class="btn btn-primary btn-sm btn-full" id="quickLogTodayBtn">🏁 บันทึกว่าวันนี้ทำเสร็จแล้ว!</button>
+                <button type="button" class="btn btn-outline btn-sm btn-full" id="clearChecksBtn">ล้างเช็คลิสต์วันนี้</button>
+              </div>
             </div>
 
             <div class="card guide-card" id="levelGuideCard">
@@ -566,6 +636,11 @@
           <!-- Populated dynamically -->
         </div>
 
+        <!-- Pre-Workout & Post-Workout Nutrition Guide -->
+        <div class="card prepost-card" id="prePostWorkoutCard">
+          <!-- Populated dynamically based on goal, protein target & mealMode -->
+        </div>
+
         <!-- Practical Thai Eating Rules -->
         <div class="card tips-banner" id="nutritionTipsCard">
           <!-- Populated dynamically based on goal + lifestyle -->
@@ -671,7 +746,10 @@
   <!-- Mobile Bottom Navigation -->
   <nav class="mobile-nav" aria-label="เมนูมือถือ">
     <button class="mobile-nav-btn active" data-tab="planner">
-      <span>🎯</span><small>ออกแบบหุ่น</small>
+      <span>🎯</span><small>ออกแบบ</small>
+    </button>
+    <button class="mobile-nav-btn" data-tab="daily">
+      <span>📅</span><small>รายวัน</small>
     </button>
     <button class="mobile-nav-btn" data-tab="workout">
       <span>🏋️</span><small>ฝึกซ้อม</small>

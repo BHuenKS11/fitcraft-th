@@ -29,6 +29,11 @@ const DEFAULT_STATE = {
   waterCount: 0,
   calorieCalibration: 0,  // adaptive kcal offset from real weight check-ins
   checkedExercises: {},   // { "dayIdx_exId": true }
+  workoutHistory: [],     // [{ id, date, dayLabel, title, completedCount, totalCount, location, level, note }]
+  dailyWeekOffset: 0,     // 0 = current real week (Mon-Sun)
+  selectedCalendarDate: null, // "YYYY-MM-DD"
+  dayShifts: {},          // { "YYYY-MM-DD": "normal" | "ot" | "dayoff" }
+  dailyChecks: {},        // { "YYYY-MM-DD_stepKey": true }
   checkins: []            // [{ id, date, weight, waist?, note }]
 };
 
@@ -50,6 +55,9 @@ function loadState() {
       mealIndices: { ...DEFAULT_STATE.mealIndices, ...(parsed.mealIndices || {}) },
       customMeals: { ...(parsed.customMeals || {}) },
       checkedExercises: { ...(parsed.checkedExercises || {}) },
+      workoutHistory: Array.isArray(parsed.workoutHistory) ? parsed.workoutHistory : [],
+      dayShifts: { ...(parsed.dayShifts || {}) },
+      dailyChecks: { ...(parsed.dailyChecks || {}) },
       homeEquipment: Array.isArray(parsed.homeEquipment) ? parsed.homeEquipment : [],
       customEquipment: Array.isArray(parsed.customEquipment) ? parsed.customEquipment : [],
       checkins: Array.isArray(parsed.checkins) ? parsed.checkins : []
@@ -779,6 +787,7 @@ function renderAll() {
   syncPlannerInputs();
   renderBmiCard(plan);
   renderBlueprintBanner(plan);
+  renderDailyScheduleTab(plan);
   renderWorkoutTab(plan);
   renderNutritionTab(plan);
   renderTimelineTab(plan);
@@ -1040,6 +1049,443 @@ function renderBlueprintBanner(plan) {
     `ฝึก ${plan.daysPerWeek} วัน/สัปดาห์ ครั้งละ ${plan.durationLabel} | คุมพลังงาน ${formatNum(plan.targetCalories)} kcal/วัน (โปรตีน ${plan.proteinG}g) | คาดว่าจะเห็นผลชัดเจนตามเป้าหมายใน ~${plan.weeks} สัปดาห์`;
 }
 
+/* ================= 7-DAY REAL-CALENDAR DAILY ROUTINE ENGINE ================= */
+const THAI_DAYS_SHORT = ["จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส.", "อา."];
+const THAI_DAYS_FULL = ["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์", "อาทิตย์"];
+const THAI_MONTHS_SHORT = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+const THAI_MONTHS_FULL = ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
+
+function toLocalIsoDate(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const d = String(dateObj.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function getRealWeekDates(weekOffset = 0) {
+  const now = new Date();
+  const dow = now.getDay(); // 0=Sun, 1=Mon..6=Sat
+  const diffToMon = dow === 0 ? -6 : 1 - dow;
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMon + weekOffset * 7);
+
+  const week = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+    week.push({
+      dayIdx: i, // 0=Mon..6=Sun
+      iso: toLocalIsoDate(d),
+      dateNum: d.getDate(),
+      monthIdx: d.getMonth(),
+      yearTh: d.getFullYear() + 543,
+      dowShort: THAI_DAYS_SHORT[i],
+      dowFull: THAI_DAYS_FULL[i],
+      monthShort: THAI_MONTHS_SHORT[d.getMonth()],
+      monthFull: THAI_MONTHS_FULL[d.getMonth()]
+    });
+  }
+  return week;
+}
+
+function getShiftForDate(isoStr, dayIdx) {
+  if (state.dayShifts && state.dayShifts[isoStr]) {
+    return state.dayShifts[isoStr];
+  }
+  return dayIdx >= 5 ? "dayoff" : "normal";
+}
+
+function updateLiveClockBanner() {
+  const el = document.getElementById("dailyLiveClockText");
+  if (!el) return;
+  const now = new Date();
+  const dowIdx = now.getDay() === 0 ? 6 : now.getDay() - 1;
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  el.textContent = `วันนี้: วัน${THAI_DAYS_FULL[dowIdx]}ที่ ${now.getDate()} ${THAI_MONTHS_FULL[now.getMonth()]} ${now.getFullYear() + 543} • เวลาปัจจุบัน ${hh}:${mm} น. (เลือกโหมดเลิก 17:00 หรือมี OT 20:00 รายวันได้)`;
+}
+
+function buildDailyTimelineSteps(dayObj, shift, plan) {
+  const dayIdx = dayObj.dayIdx;
+  const modePool = MEALS_DB[state.mealMode] || MEALS_DB.busy;
+  const pickMeal = (slotKey) => {
+    const arr = modePool[slotKey];
+    return arr[dayIdx % arr.length];
+  };
+
+  const bf = pickMeal("breakfast");
+  const ln = pickMeal("lunch");
+  const sn = pickMeal("snack");
+  const dn = pickMeal("dinner");
+
+  const weekWorkouts = generateWeeklyWorkouts();
+  const workoutDay = weekWorkouts[dayIdx];
+  const isRest = workoutDay.isRest;
+  const exPreview = workoutDay.exercises.slice(0, 3).map((e) => e.nameTh.split(" (")[0]).join(" • ");
+  const isBulk = state.goal === "build_muscle";
+  const postP = clamp(Math.round(plan.proteinG * 0.25), 25, 40);
+
+  if (shift === "ot") {
+    // OT SHIFT: Finishes work at 20:00 (8 PM)
+    return [
+      {
+        key: "morning",
+        time: "07:00 – 08:30",
+        startMin: 360, endMin: 570,
+        phase: "🌅 เช้า",
+        title: `ตื่นนอน ดื่มน้ำ 500 มล. + มื้อเช้า: ${bf.name}`,
+        body: `${bf.desc} (~${bf.kcal} kcal • โปรตีน ${bf.p}g)`,
+        tip: "วันมีโอทีต้องกินมื้อเช้าที่มีโปรตีนให้ครบ เพื่อไม่ให้น้ำตาลตกและอยากของหวานช่วงบ่าย",
+        isOtHighlight: false
+      },
+      {
+        key: "lunch",
+        time: "12:00 – 13:00",
+        startMin: 690, endMin: 840,
+        phase: "☀️ เที่ยง",
+        title: `มื้อกลางวันจัดเต็มพลังงาน: ${ln.name}`,
+        body: `${ln.desc} (~${ln.kcal} kcal • โปรตีน ${ln.p}g • คาร์บ ${ln.c}g)`,
+        tip: "ห้ามอดข้าวเที่ยงในวันมี OT! ควรกินคาร์บและโปรตีนให้พอ และงดกาแฟ/ชาหลัง 14:00 น. เพื่อจะได้หลับง่ายหลังเลิกดึก",
+        isOtHighlight: false
+      },
+      {
+        key: "pre_ot",
+        time: "17:00 – 17:30",
+        startMin: 990, endMin: 1110,
+        phase: "⚡ ก่อนทำโอที & ก่อนฝึก",
+        title: `มื้อคั่นก่อนทำโอที (Pre-OT Bridge): ${sn.name} + กล้วยหอม 1 ลูก`,
+        body: `${sn.desc} (~${sn.kcal + 95} kcal • โปรตีน ${sn.p + 1}g) — ทำหน้าที่เป็นทั้งมื้อกันหิวช่วงโอทีและพลังงานก่อนออกกำลังกายตอน 2 ทุ่ม!`,
+        tip: "สำคัญมากสำหรับคนทำ OT เลิก 2 ทุ่ม: ถ้าไม่กินมื้อคั่นตอน 5 โมง พอเลิก 2 ทุ่มจะหิวจัดจนตบะแตกหรือไม่มีแรงออกกำลังกายครับ",
+        isOtHighlight: true
+      },
+      {
+        key: "workout",
+        time: "20:30 – 21:00",
+        startMin: 1200, endMin: 1270,
+        phase: isRest ? "🧘 พักฟื้นหลัง OT" : "🏋️ ออกกำลังกายรอบดึก",
+        title: isRest
+          ? `วันพักฟื้นหลังโอที: ยืดเหยียดคลายคอ-บ่า-ไหล่ 10–15 นาที`
+          : `ออกกำลังกายฉบับกระชับหลังเลิก OT: ${workoutDay.title}`,
+        body: isRest
+          ? workoutDay.warmup
+          : `ลดเวลาเหลือ 20–25 นาที โฟกัสท่าหลัก: ${exPreview || "ตามตาราง"} (ไม่ต้องเล่น HIIT หนักจนหัวใจเต้นแรงเกินก่อนนอน)`,
+        tip: "ทางเลือกถ้าวันไหนเหนื่อย OT มาก: สามารถย้ายรอบฝึกไปเล่น 06:30 น. ตอนเช้า หรือสลับกับวันพักในสัปดาห์เดียวกันได้โดยไม่เสียแผนครับ",
+        isWorkoutStep: true,
+        isOtHighlight: true
+      },
+      {
+        key: "post_dinner",
+        time: "21:10 – 21:35",
+        startMin: 1270, endMin: 1350,
+        phase: "🥛 หลังฝึก / เย็นรอบดึก",
+        title: isBulk
+          ? `หลังฝึกย่อยง่าย: เวย์โปรตีน 1 สกู๊ป + ขนมปังโฮลวีต 1 แผ่น + ไข่ต้ม 1 ฟอง`
+          : `หลังฝึกเบาๆ ไม่หนักท้อง: นมโปรตีนสูง 0% / เวย์โปรตีน 1 สกู๊ป + ไข่ต้ม 1–2 ฟอง`,
+        body: `โปรตีน ~${postP}g ไขมันต่ำ ย่อยไวภายใน 60 นาที ไม่ทำให้ท้องอืดหรือกรดไหลย้อนก่อนนอน (+ น้ำเปล่า 400 มล.)`,
+        tip: "เลิก 2 ทุ่มไม่ควรกินข้าวมื้อใหญ่/ของทอดตอน 3 ทุ่มครึ่ง เพราะเรากินมื้อคั่นตอน 17:00 ไปแล้ว เน้นเติมโปรตีนคลีนซ่อมกล้ามเนื้อก็พอครับ",
+        isOtHighlight: true
+      },
+      {
+        key: "sleep",
+        time: "23:00 – 06:30",
+        startMin: 1350, endMin: 1440,
+        phase: "😴 พักผ่อน",
+        title: "อาบน้ำอุ่นคลายกล้ามเนื้อ & นอนหลับ 7–7.5 ชั่วโมง",
+        body: "วางมือถือห่างเตียง 20 นาทีก่อนนอน การนอนดีช่วยลดฮอร์โมนหิว (Ghrelin) และเร่งการเผาผลาญไขมันวันพรุ่งนี้",
+        tip: "ดื่มน้ำจิบเล็กน้อยก่อนนอน ไม่ดื่มทีละเยอะจะได้ไม่ตื่นเข้าห้องน้ำกลางดึก",
+        isOtHighlight: false
+      }
+    ];
+  } else if (shift === "dayoff") {
+    // DAY OFF / WEEKEND SCHEDULE
+    return [
+      {
+        key: "morning",
+        time: "08:00 – 09:00",
+        startMin: 420, endMin: 570,
+        phase: "🌅 เช้าวันหยุด",
+        title: `ดื่มน้ำ 500 มล. + มื้อเช้า & ก่อนออกกำลังกาย: ${bf.name}`,
+        body: `${bf.desc} (~${bf.kcal} kcal • โปรตีน ${bf.p}g) — ย่อยพอดี 60 นาทีก่อนเริ่มฝึกช่วงสาย`,
+        tip: "วันหยุดออกกำลังกายช่วงสายได้เปรียบมาก เพราะมีแรงเต็มที่และคุมมื้ออาหารได้ง่ายทั้งวัน",
+        isOtHighlight: false
+      },
+      {
+        key: "workout",
+        time: "10:00 – 10:45",
+        startMin: 570, endMin: 660,
+        phase: isRest ? "🧘 พักฟื้นวันหยุด" : "🏋️ ออกกำลังกายช่วงสาย",
+        title: isRest ? `วันพักฟื้น: ${workoutDay.title}` : `จัดเต็มวันหยุด: ${workoutDay.title} (${workoutDay.duration})`,
+        body: isRest ? workoutDay.warmup : `ท่าหลักวันนี้: ${exPreview || "ตามตาราง"} • เผาผลาญ ${workoutDay.estBurn}`,
+        tip: isRest ? "ชั่งน้ำหนักตอนเช้าวันหยุดและบันทึกในแท็บ 'ผลลัพธ์' เพื่อติดตามกราฟจริง" : "ดื่มน้ำจิบระหว่างเซ็ตให้ครบ 500–700 มล.",
+        isWorkoutStep: true,
+        isOtHighlight: false
+      },
+      {
+        key: "post",
+        time: "11:00 – 11:30",
+        startMin: 660, endMin: 720,
+        phase: "💪 หลังออกกำลังกาย",
+        title: isRest ? `ของว่างคุมหิว: ${sn.name}` : `เติมโปรตีนซ่อมกล้ามเนื้อ: ${sn.name} (โปรตีน ~${postP}g)`,
+        body: `${sn.desc} (~${sn.kcal} kcal) + น้ำเปล่า 500 มล.`,
+        tip: "เติมโปรตีนภายใน 60 นาทีหลังฝึกช่วยลดอาการปวดตึงกล้ามเนื้อได้ดีมาก",
+        isOtHighlight: false
+      },
+      {
+        key: "lunch",
+        time: "13:00 – 14:00",
+        startMin: 750, endMin: 900,
+        phase: "☀️ เที่ยง",
+        title: `มื้อกลางวัน: ${ln.name}`,
+        body: `${ln.desc} (~${ln.kcal} kcal • โปรตีน ${ln.p}g • คาร์บ ${ln.c}g)`,
+        tip: "วันหยุดถ้าออกไปกินกับเพื่อน/ครอบครัว ใช้กฎ 80/20 เลือกเมนูโปรตีนเด่นก่อนเสมอ",
+        isOtHighlight: false
+      },
+      {
+        key: "dinner",
+        time: "18:30 – 19:30",
+        startMin: 1080, endMin: 1200,
+        phase: "🌙 เย็น",
+        title: `มื้อเย็นย่อยง่าย: ${dn.name}`,
+        body: `${dn.desc} (~${dn.kcal} kcal • โปรตีน ${dn.p}g)`,
+        tip: "เตรียมของกินหรือวางแผนเมนูสำหรับวันจันทร์ล่วงหน้า ช่วยให้คุมอาหารสัปดาห์หน้าสบายขึ้นเยอะ",
+        isOtHighlight: false
+      },
+      {
+        key: "sleep",
+        time: "22:30 – 06:30",
+        startMin: 1320, endMin: 1440,
+        phase: "😴 พักผ่อน",
+        title: "ยืดเหยียด 5 นาที & นอนเต็มอิ่ม 8 ชั่วโมง",
+        body: "กล้ามเนื้อเติบโตและฟื้นฟู 100% ช่วงหลับลึก",
+        tip: "เข้านอนเวลาใกล้เคียงวันทำงานเพื่อไม่ให้นาฬิกาชีวิตรวนในเช้าวันจันทร์",
+        isOtHighlight: false
+      }
+    ];
+  } else {
+    // NORMAL WORKDAY: Finishes work at 17:00 (5 PM)
+    return [
+      {
+        key: "morning",
+        time: "07:00 – 08:30",
+        startMin: 360, endMin: 570,
+        phase: "🌅 เช้า",
+        title: `ตื่นนอน ดื่มน้ำ 500 มล. + มื้อเช้า: ${bf.name}`,
+        body: `${bf.desc} (~${bf.kcal} kcal • โปรตีน ${bf.p}g • คาร์บ ${bf.c}g)`,
+        tip: bf.tip,
+        isOtHighlight: false
+      },
+      {
+        key: "lunch",
+        time: "12:00 – 13:00",
+        startMin: 690, endMin: 840,
+        phase: "☀️ เที่ยง",
+        title: `มื้อกลางวัน: ${ln.name}`,
+        body: `${ln.desc} (~${ln.kcal} kcal • โปรตีน ${ln.p}g • คาร์บ ${ln.c}g)`,
+        tip: "หากกินโรงอาหาร/กับข้าวถาด กดเข้าไปให้ระบบช่วยเลือกในแท็บ 'คุมอาหาร' ได้เลย",
+        isOtHighlight: false
+      },
+      {
+        key: "pre_workout",
+        time: "16:00 – 16:30",
+        startMin: 930, endMin: 1050,
+        phase: "🍌 ก่อนออกกำลังกาย",
+        title: isRest
+          ? `ของว่างบ่ายคุมหิว: ${sn.name}`
+          : `ก่อนเลิกงาน 17:00 (Pre-Workout): กล้วยหอม 1 ลูก / ขนมปังโฮลวีต 1 แผ่น + น้ำเปล่า`,
+        body: isRest
+          ? `${sn.desc} (~${sn.kcal} kcal • โปรตีน ${sn.p}g)`
+          : `~110–150 kcal (คาร์บย่อยง่าย 25–30g ไขมันต่ำ) — กินช่วงบ่าย 4 โมงพอดี พอเลิกงาน 5 โมงไปออกกำลังกายจะมีแรงเต็มที่และไม่จุก!`,
+        tip: "เลี่ยงของทอด ชานมไข่มุก หรือกินอิ่มจัดก่อนออกกำลังกาย",
+        isOtHighlight: false
+      },
+      {
+        key: "workout",
+        time: "17:45 – 18:30",
+        startMin: 1050, endMin: 1125,
+        phase: isRest ? "🚶 พักฟื้นหลังเลิกงาน" : "🏋️ ออกกำลังกายหลังเลิกงาน 17:00",
+        title: isRest ? `วันพักฟื้น: ${workoutDay.title}` : `${workoutDay.title} (${workoutDay.duration})`,
+        body: isRest
+          ? workoutDay.warmup
+          : `ท่าหลักวันนี้: ${exPreview || "ตามตาราง"} • เผาผลาญ ${workoutDay.estBurn}`,
+        tip: "เลิกงาน 17:00 เป็นช่วงเวลาทองของการออกกำลังกาย ช่วยคลายเครียดจากงานและทำให้นอนหลับลึกขึ้นมาก",
+        isWorkoutStep: true,
+        isOtHighlight: false
+      },
+      {
+        key: "post_dinner",
+        time: "18:45 – 19:30",
+        startMin: 1125, endMin: 1230,
+        phase: "💪 หลังออกกำลังกาย + เย็น",
+        title: `มื้อเย็นฟื้นฟูกล้ามเนื้อ (Post-Workout): ${dn.name}`,
+        body: `${dn.desc} (~${dn.kcal} kcal • โปรตีน ${dn.p}g • เป้าหลังฝึก ${postP}g+) + ดื่มน้ำ 500 มล.`,
+        tip: dn.tip,
+        isOtHighlight: false
+      },
+      {
+        key: "sleep",
+        time: "22:30 – 06:30",
+        startMin: 1320, endMin: 1440,
+        phase: "😴 พักผ่อน",
+        title: "งดอาหารดึก & นอนหลับให้ครบ 7–8 ชั่วโมง",
+        body: "หากหิวดึกจริงๆ ดื่มน้ำอุ่น ชาคาโมมายล์ หรือกินไข่ขาวต้ม 1–2 ฟองได้",
+        tip: "เตรียมชุดออกกำลังกายและขวดน้ำไว้สำหรับวันพรุ่งนี้ จะช่วยให้ทำต่อเนื่องได้ 100%",
+        isOtHighlight: false
+      }
+    ];
+  }
+}
+
+function renderDailyScheduleTab(plan) {
+  updateLiveClockBanner();
+  const weekOffset = Number(state.dailyWeekOffset) || 0;
+  const weekDates = getRealWeekDates(weekOffset);
+  const todayIso = toLocalIsoDate(new Date());
+
+  // Default selectedCalendarDate to today if unset or outside current displayed week
+  if (!state.selectedCalendarDate || !weekDates.some((d) => d.iso === state.selectedCalendarDate)) {
+    const todayInWeek = weekDates.find((d) => d.iso === todayIso);
+    state.selectedCalendarDate = todayInWeek ? todayInWeek.iso : weekDates[0].iso;
+  }
+
+  const activeDayObj = weekDates.find((d) => d.iso === state.selectedCalendarDate) || weekDates[0];
+  const activeShift = getShiftForDate(activeDayObj.iso, activeDayObj.dayIdx);
+  const doneDatesSet = new Set((state.workoutHistory || []).map((h) => h.date));
+
+  // 1. Render 7-Day Real Calendar Strip
+  const stripEl = document.getElementById("dailyCalendarStrip");
+  if (stripEl) {
+    stripEl.innerHTML = weekDates.map((d) => {
+      const isToday = d.iso === todayIso;
+      const isSelected = d.iso === activeDayObj.iso;
+      const sh = getShiftForDate(d.iso, d.dayIdx);
+      const isWorkoutLogged = doneDatesSet.has(d.iso);
+      const shiftLabel = sh === "ot" ? "🌙 OT 20:00" : (sh === "dayoff" ? "🌴 หยุด" : "🕔 17:00");
+
+      return `
+        <button type="button" class="cal-day-card ${isToday ? "cal-day-card--today" : ""} ${isSelected ? "active" : ""}" data-cal-iso="${d.iso}">
+          <span class="cal-day-dow">${d.dowShort}</span>
+          <span class="cal-day-date">${d.dateNum}</span>
+          <span class="cal-day-month">${d.monthShort} ${String(d.yearTh).slice(-2)}</span>
+          <div class="cal-day-pills">
+            ${isToday ? `<span class="cal-mini-tag cal-mini-tag--today">วันนี้</span>` : ""}
+            <span class="cal-mini-tag ${sh === "ot" ? "cal-mini-tag--ot" : ""}">${shiftLabel}</span>
+            ${isWorkoutLogged ? `<span class="cal-mini-tag cal-mini-tag--done">✓ ฝึกแล้ว</span>` : ""}
+          </div>
+        </button>
+      `;
+    }).join("");
+
+    stripEl.querySelectorAll("[data-cal-iso]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedCalendarDate = btn.dataset.calIso;
+        renderDailyScheduleTab(calculatePlan());
+        saveState();
+      });
+    });
+  }
+
+  // 2. Render Shift Selector Card for Selected Date
+  const shiftCard = document.getElementById("dailyShiftCard");
+  if (shiftCard) {
+    const isToday = activeDayObj.iso === todayIso;
+    const shiftSummary = activeShift === "ot"
+      ? "<strong>🌙 โหมดมีโอที เลิกงาน 20:00 น.:</strong> เพิ่มมื้อคั่นเวลา <strong>17:00 น.</strong> กันหิวและเติมแรงก่อน OT → เล่นแบบกระชับ 20–25 นาทีตอน 20:30 น. → ปิดด้วยโปรตีนย่อยง่ายไม่หนักท้องก่อนนอน"
+      : activeShift === "dayoff"
+        ? "<strong>🌴 โหมดวันหยุด / WFH:</strong> จัดเวลาออกกำลังกายช่วงสาย <strong>10:00 น.</strong> (หรือย้ายไปบ่ายตามสะดวก) พร้อมเติมโปรตีนหลังฝึกและคุมอาหารครบ 3 มื้อหลัก"
+        : "<strong>🕔 โหมดเลิกงานปกติ 17:00 น.:</strong> กินรองท้องก่อนฝึกตอน <strong>16:00 น.</strong> → เลิกงานปุ๊บออกกำลังกายตอน 17:45 น. → ปิดท้ายด้วยมื้อเย็นโปรตีนสูงฟื้นฟูกล้ามเนื้อตอน 18:45 น.";
+
+    const noteClass = activeShift === "ot" ? "shift-note-box--ot" : (activeShift === "dayoff" ? "shift-note-box--dayoff" : "shift-note-box--normal");
+
+    shiftCard.innerHTML = `
+      <div class="shift-banner-top">
+        <div>
+          <span class="step-badge">📅 วัน${activeDayObj.dowFull}ที่ ${activeDayObj.dateNum} ${activeDayObj.monthFull} ${activeDayObj.yearTh} ${isToday ? "• วันนี้" : ""}</span>
+          <h3>วันนี้เลิกงานกี่โมง? เลือกตารางเวลาที่ตรงกับชีวิตจริง</h3>
+        </div>
+        <div class="segmented segmented--sm" id="dayShiftSwitch">
+          <button type="button" class="seg-btn ${activeShift === "normal" ? "active" : ""}" data-shift="normal">🕔 เลิก 17:00 น.</button>
+          <button type="button" class="seg-btn ${activeShift === "ot" ? "active" : ""}" data-shift="ot">🌙 มี OT เลิก 20:00 น.</button>
+          <button type="button" class="seg-btn ${activeShift === "dayoff" ? "active" : ""}" data-shift="dayoff">🌴 วันหยุด</button>
+        </div>
+      </div>
+      <div class="shift-note-box ${noteClass}">${shiftSummary}</div>
+    `;
+
+    shiftCard.querySelectorAll("[data-shift]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.dayShifts = state.dayShifts || {};
+        state.dayShifts[activeDayObj.iso] = btn.dataset.shift;
+        renderDailyScheduleTab(calculatePlan());
+        saveState();
+        const lbl = btn.dataset.shift === "ot" ? "โหมดมี OT เลิก 20:00 น." : (btn.dataset.shift === "dayoff" ? "โหมดวันหยุด" : "โหมดเลิกงาน 17:00 น.");
+        showToast(`ปรับวัน${activeDayObj.dowFull}ที่ ${activeDayObj.dateNum} ${activeDayObj.monthShort} เป็น${lbl}แล้ว`);
+      });
+    });
+  }
+
+  // 3. Render Hourly Timeline with Live NOW highlight & checkboxes
+  const timelineWrap = document.getElementById("dailyTimelineWrap");
+  if (timelineWrap) {
+    const steps = buildDailyTimelineSteps(activeDayObj, activeShift, plan);
+    const now = new Date();
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    const isToday = activeDayObj.iso === todayIso;
+
+    timelineWrap.innerHTML = steps.map((st) => {
+      const checkKey = `${activeDayObj.iso}_${st.key}`;
+      const isDone = Boolean(state.dailyChecks && state.dailyChecks[checkKey]);
+      const isNow = isToday && nowMin >= st.startMin && nowMin < st.endMin;
+
+      return `
+        <article class="routine-slot ${isNow ? "routine-slot--now" : ""} ${isDone ? "routine-slot--done" : ""}">
+          <button type="button" class="ex-check" data-daily-check="${checkKey}" data-is-workout="${st.isWorkoutStep ? "1" : "0"}" title="ติ๊กถูกเมื่อทำช่วงเวลานี้แล้ว">✓</button>
+          <div class="routine-time-col">
+            <span class="routine-time">${st.time}</span>
+            <span class="routine-phase">${st.phase}</span>
+            ${isNow ? `<span class="badge badge--emerald">🔴 ตอนนี้</span>` : ""}
+          </div>
+          <div class="routine-content-col">
+            <div class="routine-title-row">
+              <span class="routine-title">${escapeHtml(st.title)}</span>
+              ${st.isOtHighlight ? `<span class="badge badge--amber">แผนวันมี OT</span>` : ""}
+            </div>
+            <p class="routine-body">${escapeHtml(st.body)}</p>
+            <div class="routine-tip ${st.isOtHighlight ? "routine-tip--ot" : ""}">💡 ${escapeHtml(st.tip)}</div>
+            ${st.isWorkoutStep ? `
+              <div class="routine-actions">
+                <button type="button" class="btn btn-outline btn-sm" data-open-workout-day="${activeDayObj.dayIdx}">🏋️ เปิดดูท่าเล่น & น้ำหนักของวันนี้ →</button>
+              </div>
+            ` : ""}
+          </div>
+        </article>
+      `;
+    }).join("");
+
+    timelineWrap.querySelectorAll("[data-daily-check]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.dailyCheck;
+        state.dailyChecks = state.dailyChecks || {};
+        const nextVal = !state.dailyChecks[key];
+        state.dailyChecks[key] = nextVal;
+
+        // If user checks off the workout step, also record it into Workout History for that real date!
+        if (btn.dataset.isWorkout === "1" && nextVal) {
+          state.selectedDayIdx = activeDayObj.dayIdx;
+          recordWorkoutLog(activeDayObj.iso, activeShift === "ot" ? "ทำหลังเลิก OT 20:00 น." : "ทำตามแผนรายวันครบ");
+        }
+        renderDailyScheduleTab(calculatePlan());
+        saveState();
+      });
+    });
+
+    timelineWrap.querySelectorAll("[data-open-workout-day]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedDayIdx = Number(btn.dataset.openWorkoutDay);
+        renderWorkoutTab(calculatePlan());
+        switchTab("workout");
+      });
+    });
+  }
+}
+
 /* ================= WORKOUT TAB RENDER ================= */
 function renderWorkoutTab(plan) {
   const days = generateWeeklyWorkouts();
@@ -1180,8 +1626,10 @@ function renderWorkoutTab(plan) {
   document.getElementById("todayProgressText").textContent = totalEx > 0 ? `${doneEx} / ${totalEx} ท่า` : "วันพักฟื้น";
   document.getElementById("todayProgressHint").textContent =
     totalEx > 0 && doneEx === totalEx
-      ? "🎉 เยี่ยมมาก! คุณฝึกครบทุกท่าของวันนี้แล้ว อย่าลืมคูลดาวน์และกินโปรตีน"
-      : "ติ๊กถูกที่แต่ละท่าเมื่อเล่นครบเซ็ตเพื่อบันทึกความสำเร็จ";
+      ? "🎉 เยี่ยมมาก! คุณฝึกครบทุกท่าของวันนี้แล้ว กดปุ่มบันทึกประวัติและกินอาหารหลังฝึกได้เลย"
+      : "ติ๊กถูกที่แต่ละท่าเมื่อเล่นครบเซ็ต แล้วกดบันทึกว่าวันนี้ทำเสร็จแล้ว";
+
+  renderWorkoutHistory(plan);
 
   // Coaching guide card (Beginner vs Pro)
   const guideCard = document.getElementById("levelGuideCard");
@@ -1195,6 +1643,7 @@ function renderWorkoutTab(plan) {
         <li><strong>ปวดตึง (DOMS) ช่วง 2 สัปดาห์แรกเป็นเรื่องปกติ:</strong> ดื่มน้ำเยอะๆ และเดินเบาๆ จะหายไวขึ้น</li>
         <li><strong>สม่ำเสมอชนะความหนัก:</strong> ฝึก 25 นาที 4 วันทุกสัปดาห์ ดีกว่าหักโหมวันเดียวแล้วเลิก</li>
       </ul>
+      <button type="button" class="btn btn-outline btn-sm btn-full" style="margin-top:12px;" id="jumpPrePostFoodBtn">🍌 ดูอาหารก่อน & หลังออกกำลังกาย →</button>
     `;
   } else {
     guideCard.innerHTML = `
@@ -1206,8 +1655,138 @@ function renderWorkoutTab(plan) {
         <li><strong>Tempo 3-1-1:</strong> ผ่อนน้ำหนักลงช้า 3 วิ (Eccentric) ค้างจุดยืด 1 วิ ดันขึ้นกระชับ 1 วิ</li>
         <li><strong>Deload ทุก 6–8 สัปดาห์:</strong> ลดปริมาณเซ็ตลง 40% เป็นเวลา 1 สัปดาห์เพื่อฟื้นฟูระบบประสาท</li>
       </ul>
+      <button type="button" class="btn btn-outline btn-sm btn-full" style="margin-top:12px;" id="jumpPrePostFoodBtn">🍌 ดูอาหารก่อน & หลังออกกำลังกาย →</button>
     `;
   }
+
+  const jumpPrePost = document.getElementById("jumpPrePostFoodBtn");
+  if (jumpPrePost) {
+    jumpPrePost.addEventListener("click", () => {
+      switchTab("nutrition");
+      setTimeout(() => {
+        const el = document.getElementById("prePostWorkoutCard");
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 80);
+    });
+  }
+}
+
+function getTodayIsoDate() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function formatThaiDate(isoStr) {
+  if (!isoStr) return "";
+  const parts = isoStr.split("-");
+  if (parts.length !== 3) return isoStr;
+  const months = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+  const yearTh = Number(parts[0]) + 543;
+  const monthIdx = clamp(Number(parts[1]) - 1, 0, 11);
+  const day = Number(parts[2]);
+  return `${day} ${months[monthIdx]} ${yearTh}`;
+}
+
+function recordWorkoutLog(dateStr, noteStr) {
+  const days = generateWeeklyWorkouts();
+  const activeDay = days[state.selectedDayIdx] || days[0];
+  const totalCount = activeDay.exercises.length;
+  const doneCount = activeDay.exercises.filter((ex) => state.checkedExercises[`${state.selectedDayIdx}_${ex.id}`]).length;
+
+  const entry = {
+    id: String(Date.now()),
+    date: dateStr || getTodayIsoDate(),
+    dayLabel: `วัน${activeDay.day}`,
+    title: activeDay.title,
+    completedCount: doneCount > 0 ? doneCount : totalCount,
+    totalCount,
+    location: state.location === "home" ? "ที่บ้าน" : "ที่ยิม",
+    level: state.level === "beginner" ? "มือใหม่" : "มืออาชีพ",
+    note: (noteStr || "").trim()
+  };
+
+  state.workoutHistory = state.workoutHistory || [];
+  // Replace existing entry for same date + title so there are no accidental duplicates
+  const existingIdx = state.workoutHistory.findIndex((h) => h.date === entry.date && h.title === entry.title);
+  if (existingIdx >= 0) {
+    state.workoutHistory[existingIdx] = entry;
+  } else {
+    state.workoutHistory.unshift(entry);
+  }
+
+  saveState();
+  renderWorkoutHistory(calculatePlan());
+  showToast(`🎉 บันทึกสำเร็จ! วันที่ ${formatThaiDate(entry.date)} ออกกำลังกายเรียบร้อยแล้ว`);
+}
+
+function renderWorkoutHistory(plan) {
+  const history = [...(state.workoutHistory || [])].sort((a, b) => b.date.localeCompare(a.date));
+  const todayStr = getTodayIsoDate();
+  const isTodayDone = history.some((h) => h.date === todayStr);
+
+  // Count sessions in the last 7 days
+  const weekCutoff = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+  const uniqueDatesThisWeek = new Set(history.filter((h) => h.date >= weekCutoff).map((h) => h.date)).size;
+
+  const statsEl = document.getElementById("historyStatsBadges");
+  if (statsEl) {
+    statsEl.innerHTML = `
+      <span class="badge badge--emerald num">✅ ทำไปแล้วทั้งหมด ${history.length} ครั้ง</span>
+      <span class="badge badge--blue num">📆 7 วันล่าสุด ${uniqueDatesThisWeek} / ${plan.daysPerWeek} วัน</span>
+    `;
+  }
+
+  const quickBtn = document.getElementById("quickLogTodayBtn");
+  if (quickBtn) {
+    quickBtn.textContent = isTodayDone ? "✅ บันทึกแล้ววันนี้ (กดอัปเดตซ้ำได้)" : "🏁 บันทึกว่าวันนี้ทำเสร็จแล้ว!";
+  }
+
+  const dateInput = document.getElementById("workoutLogDate");
+  if (dateInput && !dateInput.value) {
+    dateInput.value = todayStr;
+  }
+
+  const listEl = document.getElementById("workoutHistoryList");
+  if (!listEl) return;
+
+  if (!history.length) {
+    listEl.innerHTML = `<p class="muted small" style="padding:6px 0;">ยังไม่มีประวัติการฝึก — หลังออกกำลังกายเสร็จ กดปุ่ม <strong>"🏁 บันทึกว่าวันนี้ทำแล้ว"</strong> เพื่อเก็บสถิติรายวันได้เลยครับ</p>`;
+    return;
+  }
+
+  listEl.innerHTML = history.slice(0, 20).map((h) => {
+    const isToday = h.date === todayStr;
+    const countBadge = h.totalCount > 0 ? `<span class="badge badge--emerald num">ครบ ${h.completedCount}/${h.totalCount} ท่า</span>` : `<span class="badge badge--blue">วันพักฟื้น/เดิน</span>`;
+    return `
+      <div class="history-item ${isToday ? "history-item--today" : ""}">
+        <div class="history-item-main">
+          <div class="history-item-top">
+            <span class="badge badge--dark num">📅 ${formatThaiDate(h.date)}</span>
+            ${isToday ? `<span class="badge badge--emerald">วันนี้</span>` : ""}
+            <strong>${escapeHtml(h.title)}</strong>
+            ${countBadge}
+          </div>
+          <span class="muted" style="font-size:0.78rem;">
+            ${escapeHtml(h.dayLabel)} • ${escapeHtml(h.location)} • ${escapeHtml(h.level)}${h.note ? ` — "${escapeHtml(h.note)}"` : ""}
+          </span>
+        </div>
+        <button type="button" class="checkin-delete" data-del-workout="${h.id}" title="ลบประวัติ">ลบ</button>
+      </div>
+    `;
+  }).join("");
+
+  listEl.querySelectorAll("[data-del-workout]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.delWorkout;
+      state.workoutHistory = (state.workoutHistory || []).filter((item) => item.id !== id);
+      saveState();
+      renderWorkoutHistory(calculatePlan());
+      showToast("ลบรายการประวัติออกกำลังกายแล้ว");
+    });
+  });
 }
 
 function openExerciseModal(exId) {
@@ -1436,6 +2015,9 @@ function renderNutritionTab(plan) {
     <span class="badge badge--emerald">${portionBadge}</span>
   `;
 
+  // Pre-Workout & Post-Workout Nutrition Guide
+  renderPrePostWorkoutNutrition(plan);
+
   // Practical Eating Rules Card
   const rules = state.mealMode === "busy"
     ? [
@@ -1476,6 +2058,165 @@ function renderNutritionTab(plan) {
           <p>${r.body}</p>
         </div>
       `).join("")}
+    </div>
+  `;
+}
+
+function renderPrePostWorkoutNutrition(plan) {
+  const card = document.getElementById("prePostWorkoutCard");
+  if (!card) return;
+
+  const isBusy = state.mealMode === "busy";
+  const isBulk = state.goal === "build_muscle";
+  const isFatLoss = state.goal === "lose_fat";
+
+  const postProteinMin = clamp(Math.round(plan.proteinG * 0.22), 22, 32);
+  const postProteinMax = postProteinMin + 10;
+
+  const preOptions = isBusy
+    ? [
+        {
+          timing: "เร่งด่วน 20–30 นาทีก่อนเล่น",
+          name: "กล้วยหอม 1 ลูก + กาแฟดำอเมริกาโน่ไม่หวาน (หรือน้ำเปล่า)",
+          macros: "~110 kcal • คาร์บ 27g • ไขมัน 0g",
+          desc: "ย่อยไวมาก เปลี่ยนเป็นพลังงานทันที ไม่จุกท้อง คาเฟอีนช่วยเพิ่มแรงยกและโฟกัส"
+        },
+        {
+          timing: "60 นาทีก่อนเล่น (ซื้อ 7-11)",
+          name: "ขนมปังโฮลวีต 1–2 แผ่น + นมโปรตีน/ไข่ต้ม 1 ฟอง",
+          macros: isBulk ? "~260 kcal • โปรตีน 18g • คาร์บ 34g" : "~190 kcal • โปรตีน 14g • คาร์บ 24g",
+          desc: "ให้พลังงานต่อเนื่องตลอด 30–60 นาที เหมาะมากสำหรับคนเลิกงานแล้วไปออกกำลังกายเลย"
+        },
+        {
+          timing: "60–90 นาทีก่อนเล่น",
+          name: "ข้าวปั้นโอนิกิริทูน่า/แซลมอน 1 ชิ้น (เลี่ยงไส้มายองเนส)",
+          macros: "~180 kcal • โปรตีน 7g • คาร์บ 36g",
+          desc: "คาร์บย่อยง่าย พกพาสะดวก มีแรงยกเวทหนักโดยไม่หน้ามืด"
+        }
+      ]
+    : [
+        {
+          timing: "เร่งด่วน 20–30 นาทีก่อนเล่น",
+          name: "กล้วยหอม 1 ลูก + น้ำผึ้ง 1 ช้อนชา (หรืออินทผลัม 2 เม็ด)",
+          macros: "~130 kcal • คาร์บ 32g • ไขมัน 0g",
+          desc: "เติมน้ำตาลในเลือดแบบคลีนทันทีก่อนฝึก HIIT หรือเวทขาหนักๆ"
+        },
+        {
+          timing: "60–90 นาทีก่อนเล่น",
+          name: "มันหวานญี่ปุ่นอบ 100–130g + ไข่ขาวต้ม 2–3 ฟอง",
+          macros: "~200 kcal • โปรตีน 14g • คาร์บ 32g",
+          desc: "คาร์บเชิงซ้อนปล่อยพลังงานนิ่งยาวนาน ไม่มีอาการแรงตกกลางเซ็ต"
+        },
+        {
+          timing: "60–90 นาทีก่อนเล่น",
+          name: "ข้าวโอ๊ต 40g + เวย์โปรตีน 0.5 สกู๊ป + กล้วยครึ่งลูก",
+          macros: "~260 kcal • โปรตีน 18g • คาร์บ 38g",
+          desc: "เหมาะมากสำหรับคนออกกำลังกายตอนเช้าหรือสายเพิ่มกล้ามเนื้อ"
+        }
+      ];
+
+  const postOptions = isBusy
+    ? [
+        {
+          timing: "สะดวกสุด (7-11 / หน้ายิม)",
+          name: isFatLoss ? "อกไก่นุ่ม 7-11 (1 ชิ้น) + ฝรั่ง/แอปเปิลครึ่งลูก" : "อกไก่นุ่ม 7-11 (1 ชิ้น) + กล้วยหอม 1 ลูก + ไข่ต้ม 1 ฟอง",
+          macros: isFatLoss ? "~200 kcal • โปรตีน 25g • คาร์บ 16g" : "~330 kcal • โปรตีน 31g • คาร์บ 32g",
+          desc: "โปรตีนลีนสูง ไขมันต่ำมาก ซ่อมแซมกล้ามเนื้อทันทีหลังฝึก"
+        },
+        {
+          timing: "ย่อยไวภายใน 30 นาที",
+          name: isBulk ? "เวย์โปรตีน 1 สกู๊ป + กล้วยหอม 1 ลูก + ขนมปัง 1 แผ่น" : "นมโปรตีนสูงสูตรไม่เติมน้ำตาล (28–30g โปรตีน) 1 ขวด",
+          macros: isBulk ? "~320 kcal • โปรตีน 28g • คาร์บ 42g" : "~190 kcal • โปรตีน 28g • คาร์บ 10g",
+          desc: "ดื่มง่ายแม้เหนื่อยจนกินข้าวไม่ลง ช่วยลดอาการปวดเมื่อยล้าวันรุ่งขึ้น"
+        },
+        {
+          timing: "มื้อหลักหลังฝึกเย็น",
+          name: "ข้าวกะเพราอกไก่/สุกี้น้ำไก่ + ไข่ต้ม 1–2 ฟอง (หรือส้มตำไก่ย่างลอกหนัง)",
+          macros: isBulk ? "~560 kcal • โปรตีน 42g • คาร์บ 62g" : "~430 kcal • โปรตีน 38g • คาร์บ 40g",
+          desc: "รวมเป็นมื้อเย็นได้เลย ไม่ต้องกินซ้ำซ้อน อิ่มยาวไม่หิวดึก"
+        }
+      ]
+    : [
+        {
+          timing: "ย่อยไวภายใน 30 นาที",
+          name: isFatLoss ? "เวย์โปรตีน 1 สกู๊ป + น้ำเย็น + เบอร์รี/กล้วยครึ่งลูก" : "สมูทตี้เวย์โปรตีน 1 สกู๊ป + กล้วย 1 ลูก + ข้าวโอ๊ต 30g",
+          macros: isFatLoss ? "~180 kcal • โปรตีน 25g • คาร์บ 15g" : "~350 kcal • โปรตีน 30g • คาร์บ 46g",
+          desc: "ดูดซึมกรดอะมิโนเข้าสู่กล้ามเนื้อได้เร็วที่สุดหลังเวทหนัก"
+        },
+        {
+          timing: "มื้อฟื้นฟูกล้ามเนื้อเต็มรูปแบบ",
+          name: "อกไก่ย่าง/ปลากะพงย่าง 160g + ข้าวไรซ์เบอร์รี่ + ผักลวก",
+          macros: isBulk ? "~540 kcal • โปรตีน 44g • คาร์บ 60g" : "~420 kcal • โปรตีน 40g • คาร์บ 38g",
+          desc: "สัดส่วนโปรตีนและคาร์บสมบูรณ์แบบ ช่วยฟื้นฟูไกลโคเจนและสร้างเส้นใยกล้ามเนื้อใหม่"
+        },
+        {
+          timing: "มื้อเบาๆ สบายท้องตอนค่ำ",
+          name: "ไข่ต้ม 2 ฟอง + ไข่ขาว 2 ฟอง + กรีกโยเกิร์ต 0% + ผลไม้",
+          macros: "~280 kcal • โปรตีน 32g • คาร์บ 18g",
+          desc: "เหมาะมากหากออกกำลังกายดึก (20:00+) ย่อยง่ายไม่หนักท้องก่อนนอน"
+        }
+      ];
+
+  card.innerHTML = `
+    <div class="card-header-inline">
+      <div>
+        <span class="step-badge">⚡ PRE & POST WORKOUT FUEL</span>
+        <h3>แนะนำอาหารก่อนออกกำลังกาย & หลังออกกำลังกาย</h3>
+        <p class="muted small">ปรับตามเป้าหมาย <strong>${plan.goalMeta.name}</strong> (${isBusy ? "โหมดคนทำงาน หาซื้อง่าย" : "โหมดทำกินเอง"}) เพื่อให้ออกแรงได้เต็มที่และฟื้นฟูกล้ามเนื้อไวที่สุด</p>
+      </div>
+      <span class="badge badge--emerald">โปรตีนหลังฝึกแนะนำ ${postProteinMin}–${postProteinMax}g</span>
+    </div>
+
+    <div class="prepost-grid">
+      <div class="prepost-col prepost-col--pre">
+        <div class="prepost-head">
+          <div>
+            <h4>🔥 ก่อนออกกำลังกาย (Pre-Workout)</h4>
+            <p class="muted small">เน้น <strong>คาร์บย่อยง่าย + ไขมันต่ำ</strong> เพื่อให้มีแรงยกเวทและไม่จุก</p>
+          </div>
+          <span class="badge badge--amber">20–90 นาทีก่อนเล่น</span>
+        </div>
+        <div class="prepost-options">
+          ${preOptions.map((o) => `
+            <div class="prepost-option">
+              <div class="prepost-option-top">
+                <strong>${o.name}</strong>
+                <span class="badge badge--amber">${o.timing}</span>
+              </div>
+              <div class="num" style="font-size:0.76rem;color:var(--emerald);font-weight:600;margin-bottom:3px;">${o.macros}</div>
+              <p>${o.desc}</p>
+            </div>
+          `).join("")}
+        </div>
+        <div class="prepost-avoid">
+          <strong>⚠️ ควรเลี่ยงก่อนเล่น:</strong> ของทอด, อาหารมันจัด/กะทิ, นมวัวปริมาณมาก หรือกินอิ่มจัดก่อนเล่นน้อยกว่า 45 นาที (จะย่อยไม่ทัน จุก และแรงตก)
+        </div>
+      </div>
+
+      <div class="prepost-col prepost-col--post">
+        <div class="prepost-head">
+          <div>
+            <h4>💪 หลังออกกำลังกาย (Post-Workout)</h4>
+            <p class="muted small">เน้น <strong>โปรตีน ${postProteinMin}–${postProteinMax}g + คาร์บพอดี + น้ำ 500 มล.</strong> ซ่อมแซมกล้ามเนื้อ</p>
+          </div>
+          <span class="badge badge--emerald">ภายใน 30–90 นาทีหลังเล่น</span>
+        </div>
+        <div class="prepost-options">
+          ${postOptions.map((o) => `
+            <div class="prepost-option">
+              <div class="prepost-option-top">
+                <strong>${o.name}</strong>
+                <span class="badge badge--emerald">${o.timing}</span>
+              </div>
+              <div class="num" style="font-size:0.76rem;color:var(--emerald);font-weight:600;margin-bottom:3px;">${o.macros}</div>
+              <p>${o.desc}</p>
+            </div>
+          `).join("")}
+        </div>
+        <div class="prepost-avoid">
+          <strong>⚠️ ข้อควรระวังหลังเล่น:</strong> อย่าอดอาหารหลังเวทหนักเพราะร่างกายจะสลายกล้ามเนื้อและหิวตบะแตกตอนดึก (นับแคลอรี่มื้อนี้รวมในโควต้าวันละ ${formatNum(plan.targetCalories)} kcal ได้เลย)
+        </div>
+      </div>
     </div>
   `;
 }
@@ -2478,6 +3219,35 @@ function bindEvents() {
     renderAll();
   });
 
+  // 7-Day Real Calendar Week Navigation
+  const prevWk = document.getElementById("prevWeekBtn");
+  const thisWk = document.getElementById("thisWeekBtn");
+  const nextWk = document.getElementById("nextWeekBtn");
+  if (prevWk) {
+    prevWk.addEventListener("click", () => {
+      state.dailyWeekOffset = (Number(state.dailyWeekOffset) || 0) - 1;
+      state.selectedCalendarDate = null;
+      renderDailyScheduleTab(calculatePlan());
+      saveState();
+    });
+  }
+  if (thisWk) {
+    thisWk.addEventListener("click", () => {
+      state.dailyWeekOffset = 0;
+      state.selectedCalendarDate = toLocalIsoDate(new Date());
+      renderDailyScheduleTab(calculatePlan());
+      saveState();
+    });
+  }
+  if (nextWk) {
+    nextWk.addEventListener("click", () => {
+      state.dailyWeekOffset = (Number(state.dailyWeekOffset) || 0) + 1;
+      state.selectedCalendarDate = null;
+      renderDailyScheduleTab(calculatePlan());
+      saveState();
+    });
+  }
+
   // Workout quick switches
   document.querySelectorAll("#quickLocationSwitch .seg-btn").forEach((b) => {
     b.addEventListener("click", () => {
@@ -2540,6 +3310,27 @@ function bindEvents() {
       input.value = "";
       renderAll();
       showToast(`เพิ่มอุปกรณ์ "${entries.join(", ")}" และอัปเดตตารางฝึกแล้ว!`);
+    });
+  }
+
+  // Workout History logging events
+  const quickLogTodayBtn = document.getElementById("quickLogTodayBtn");
+  if (quickLogTodayBtn) {
+    quickLogTodayBtn.addEventListener("click", () => {
+      const noteEl = document.getElementById("workoutLogNote");
+      recordWorkoutLog(getTodayIsoDate(), noteEl ? noteEl.value : "");
+      if (noteEl) noteEl.value = "";
+    });
+  }
+
+  const workoutLogForm = document.getElementById("workoutLogForm");
+  if (workoutLogForm) {
+    workoutLogForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const dateVal = document.getElementById("workoutLogDate").value || getTodayIsoDate();
+      const noteVal = document.getElementById("workoutLogNote").value;
+      recordWorkoutLog(dateVal, noteVal);
+      document.getElementById("workoutLogNote").value = "";
     });
   }
 
@@ -2830,4 +3621,6 @@ document.addEventListener("DOMContentLoaded", () => {
   updateTimerDisplay();
   renderAll();
   switchTab(state.activeTab || "planner");
+  // Keep live clock updated every 30s
+  setInterval(updateLiveClockBanner, 30000);
 });
