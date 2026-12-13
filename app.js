@@ -189,6 +189,197 @@ function calculatePlan() {
   };
 }
 
+/* ================= PERSONALIZED WEIGHT / LOAD RECOMMENDER ================= */
+function roundWeightStep(kg) {
+  if (kg <= 5) return Math.max(1, Math.round(kg * 2) / 2); // 0.5 kg steps (1, 1.5, 2, 2.5...)
+  if (kg <= 20) return Math.round(kg);                     // 1 kg steps
+  return Math.round(kg / 2.5) * 2.5;                       // 2.5 kg plate steps
+}
+
+function fmtKg(val) {
+  return Number.isInteger(val) ? String(val) : val.toFixed(1);
+}
+
+function getRecommendedLoad(ex, plan) {
+  const isMale = state.gender === "male";
+  const isPro = state.level === "pro";
+  // Reference lean-ish body weight so beginners with high BMI don't get unsafe loads
+  const refW = clamp(plan.weight, isMale ? 55 : 44, isMale ? 85 : 68);
+  const scale = refW / (isMale ? 70 : 55); // ~0.8 to 1.25
+
+  // Helper to format min-max range neatly (optionally in 2.5 kg gym plate steps for barbells/cables)
+  const rangeStr = (minBase, maxBase, step25 = false) => {
+    const rFn = step25 ? (v) => Math.max(2.5, Math.round(v / 2.5) * 2.5) : roundWeightStep;
+    const lo = rFn(minBase * scale);
+    const minGap = step25 ? 5 : (lo < 5 ? 1 : 2);
+    const hi = Math.max(lo + minGap, rFn(maxBase * scale));
+    return `${fmtKg(lo)}–${fmtKg(hi)} กก.`;
+  };
+
+  // Exercise-specific load profiles tailored to Male/Female & Beginner/Pro
+  const profiles = {
+    // Home Dumbbells & Equipment
+    home_db_chest_press: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(14, 20) : rangeStr(6, 10))
+        : (isPro ? rangeStr(7, 11) : rangeStr(3, 5));
+      return { short: `ดัมเบลข้างละ ${r}`, detail: `เลือกดัมเบลข้างละ ${r} (รวม 2 ข้าง) ที่ยกครบเซ็ตแล้ว 2 ครั้งสุดท้ายรู้สึกตึงแต่ยังคุมศอกมุม 45° ได้` };
+    },
+    home_bench_db_press: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(16, 24) : rangeStr(7, 10))
+        : (isPro ? rangeStr(8, 12) : rangeStr(3, 6));
+      return { short: `ดัมเบลข้างละ ${r}`, detail: `ดัมเบลข้างละ ${r} (หรือบาร์เบลรวมแกน ${isMale ? (isPro ? rangeStr(50, 70) : rangeStr(25, 35)) : (isPro ? rangeStr(25, 40) : "บาร์เปล่า 15–20 กก.")})` };
+    },
+    home_db_goblet_squat: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(16, 24) : rangeStr(8, 12))
+        : (isPro ? rangeStr(10, 16) : rangeStr(5, 8));
+      return { short: `ดัมเบล/KB 1 ลูก ${r}`, detail: `ถือดัมเบลหรือเคตเทิลเบล 1 ลูกหนัก ${r} แนบอก (หากใช้น้ำหนักเบาเกินไปให้ลงช้า 3 วิ)` };
+    },
+    home_db_bicep_tricep: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(10, 14) : rangeStr(4, 7))
+        : (isPro ? rangeStr(5, 8) : rangeStr(2, 4));
+      return { short: `ดัมเบลข้างละ ${r}`, detail: `หน้าแขนใช้ดัมเบลข้างละ ${r} • ส่วนหลังแขน Overhead ใช้ 1 ลูกสองมือหนักเท่ากับ 1.5 เท่าของข้างเดียว` };
+    },
+    home_row: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(14, 22) : rangeStr(6, 10))
+        : (isPro ? rangeStr(8, 12) : rangeStr(4, 6));
+      return { short: `ดัมเบลข้างละ ${r}`, detail: `กล้ามเนื้อหลังแข็งแรงกว่าแขน สามารถใช้ดัมเบลข้างละ ${r} (ถ้าไม่มีดัมเบลใช้กระเป๋าเป้ใส่ขวดน้ำ 5–8 กก.)` };
+    },
+    home_shoulder_press: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(12, 18) : rangeStr(5, 8))
+        : (isPro ? rangeStr(6, 9) : rangeStr(2.5, 4.5));
+      return { short: `ดัมเบลข้างละ ${r}`, detail: `ดันไหล่ใช้ดัมเบลข้างละ ${r} (หรือบาร์เบลรวมแกน ${isMale ? (isPro ? rangeStr(35, 50) : rangeStr(20, 25)) : (isPro ? rangeStr(20, 27.5) : "บาร์เปล่า 10–15 กก.")})` };
+    },
+    home_lateral_raise: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(7, 11) : rangeStr(3, 5))
+        : (isPro ? rangeStr(4, 6) : rangeStr(1.5, 3));
+      return { short: `ดัมเบลเบาข้างละ ${r}`, detail: `ท่าไหล่ข้างต้องใช้น้ำหนักเบา (${r}/ข้าง) เพื่อไม่ให้บ่าเกร็งและคุมจังหวะได้เต็มที่` };
+    },
+    home_rdl: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(14, 22) : rangeStr(6, 10))
+        : (isPro ? rangeStr(10, 16) : rangeStr(4, 8));
+      return { short: `ดัมเบลข้างละ ${r}`, detail: `ถือดัมเบล 2 ข้าง ข้างละ ${r} (หรือบาร์เบลรวมแกน ${isMale ? (isPro ? rangeStr(55, 80) : rangeStr(30, 40)) : (isPro ? rangeStr(35, 55) : rangeStr(20, 30))})` };
+    },
+    home_lunge: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(10, 16) : rangeStr(4, 8))
+        : (isPro ? rangeStr(6, 10) : rangeStr(2, 5));
+      return { short: isPro ? `ดัมเบลข้างละ ${r}` : `ตัวเปล่า หรือข้างละ ${r}`, detail: isPro ? `ถือดัมเบลข้างละ ${r} เพิ่มแรงต้านให้ก้นและต้นขา` : `เริ่มจากน้ำหนักตัวเปล่าก่อน พอครบ 12 ครั้งสบายๆ ค่อยถือดัมเบลข้างละ ${r}` };
+    },
+    home_bulgarian_bench: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(10, 16) : rangeStr(4, 7))
+        : (isPro ? rangeStr(6, 12) : rangeStr(2, 5));
+      return { short: isPro ? `ดัมเบลข้างละ ${r}` : `ตัวเปล่า / ข้างละ ${r}`, detail: `ท่านี้หนักมากโดยธรรมชาติ มือใหม่เริ่มตัวเปล่าหรือถือข้างละ ${r} • มืออาชีพถือข้างละ ${r}` };
+    },
+    home_kb_swing: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(16, 24) : rangeStr(10, 14))
+        : (isPro ? rangeStr(12, 16) : rangeStr(6, 10));
+      return { short: `เคตเทิลเบล ${r}`, detail: `เลือกเคตเทิลเบล ${r} ที่หนักพอให้ใช้แรงดีดจากสะโพก (ถ้าเบาเกินไปจะเผลอใช้แขนยกแทน)` };
+    },
+    home_squat: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(14, 20) : rangeStr(6, 10))
+        : (isPro ? rangeStr(8, 14) : rangeStr(4, 6));
+      return { short: isPro ? `ถือดัมเบล/เป้ ${r}` : `น้ำหนักตัว (หรือถือ ${r})`, detail: `มือใหม่ใช้แค่น้ำหนักตัวก่อน หากทำ 15 ครั้งสบายๆ ให้ถือดัมเบลหรือเป้ ${r}` };
+    },
+    home_glute_bridge: () => {
+      const r = isMale
+        ? (isPro ? rangeStr(12, 20) : rangeStr(5, 8))
+        : (isPro ? rangeStr(10, 18) : rangeStr(4, 8));
+      return { short: isPro ? `วางหน้าตัก ${r}` : `น้ำหนักตัว (เพิ่มได้ ${r})`, detail: `วางดัมเบล ${r} บนหน้าตักเพื่อเพิ่มแรงบีบก้น` };
+    },
+    home_band_row: () => ({ short: isPro ? "ยางยืดแรงต้าน กลาง–หนัก (15–25 กก.)" : "ยางยืดแรงต้าน เบา–กลาง (7–15 กก.)", detail: "จับสั้นลงเข้าใกล้ฝ่าเท้าเพื่อเพิ่มความตึงได้ทันทีโดยไม่ต้องเปลี่ยนเส้น" }),
+    home_band_chest: () => ({ short: isPro ? "ยางยืดแรงต้าน กลาง–หนัก (15–25 กก.)" : "ยางยืดแรงต้าน เบา–กลาง (7–12 กก.)", detail: "ปรับความตึงโดยทบสายหรือจับให้สั้นลง" }),
+    home_band_glute: () => ({ short: isPro ? "Loop Band ระดับ Heavy (15–20 กก.)" : "Loop Band ระดับ Medium (8–12 กก.)", detail: "สวมเหนือเข่า 2 นิ้ว กางเข่าต้านแรงยางตลอดเซ็ต" }),
+    home_pullup: () => ({ short: isPro ? "น้ำหนักตัว (+เป้ 5–10 กก.)" : "น้ำหนักตัว (ใช้ยางยืดช่วยพยุงได้)", detail: "มือใหม่ใช้ยางยืดเส้นใหญ่คล้องบาร์รองใต้เข่าช่วยพยุง หรือทำ Negative ลดตัวช้า 4 วิ" }),
+
+    // Gym Barbell, Dumbbell, Cable & Machines
+    gym_bench_press: () => {
+      const bb = isMale
+        ? (isPro ? rangeStr(60, 85, true) : rangeStr(30, 42.5, true))
+        : (isPro ? rangeStr(30, 45, true) : rangeStr(15, 22.5, true));
+      const db = isMale
+        ? (isPro ? rangeStr(20, 30) : rangeStr(8, 12))
+        : (isPro ? rangeStr(10, 14) : rangeStr(4, 7));
+      return { short: `บาร์เบลรวมแกน ${bb} | ดัมเบล ${db}/ข้าง`, detail: `บาร์เบลโอลิมปิกแกนเปล่าหนัก 20 กก. (บาร์หญิง 15 กก.) → แนะนำรวมแกน ${bb} (หรือใช้ดัมเบลข้างละ ${db})` };
+    },
+    gym_incline_db_press: () => {
+      const db = isMale
+        ? (isPro ? rangeStr(18, 26) : rangeStr(7, 11))
+        : (isPro ? rangeStr(8, 12) : rangeStr(3.5, 6));
+      return { short: `ดัมเบลข้างละ ${db}`, detail: `อกบนจะยกได้เบากว่าอกราบ ~15–20% แนะนำดัมเบลข้างละ ${db}` };
+    },
+    gym_lat_pulldown: () => {
+      const w = isMale
+        ? (isPro ? rangeStr(50, 70, true) : rangeStr(25, 35, true))
+        : (isPro ? rangeStr(30, 42.5, true) : rangeStr(15, 22.5, true));
+      return { short: `น้ำหนักเคเบิล ${w}`, detail: `ตั้งพินน้ำหนักเครื่อง Lat Pulldown ที่ ${w} (ถ้าดึงแล้วตัวโยกเอนหลังแปลว่าหนักไป)` };
+    },
+    gym_seated_row: () => {
+      const w = isMale
+        ? (isPro ? rangeStr(50, 70, true) : rangeStr(25, 35, true))
+        : (isPro ? rangeStr(27.5, 40, true) : rangeStr(15, 22.5, true));
+      return { short: `น้ำหนักเคเบิล ${w}`, detail: `ตั้งน้ำหนักเครื่อง Cable Row ที่ ${w} คุมหลังตรงไม่โยกเอว` };
+    },
+    gym_squat_legpress: () => {
+      const bb = isMale
+        ? (isPro ? rangeStr(70, 105, true) : rangeStr(30, 45, true))
+        : (isPro ? rangeStr(40, 65, true) : rangeStr(20, 30, true));
+      const lp = isMale
+        ? (isPro ? rangeStr(100, 150, true) : rangeStr(45, 70, true))
+        : (isPro ? rangeStr(65, 100, true) : rangeStr(30, 50, true));
+      return { short: `บาร์เบล ${bb} | Leg Press ${lp}`, detail: `Barbell Squat รวมแกน ${bb} (แกนบาร์ 20 กก.) หรือถ้าใช้เครื่อง Leg Press ใส่แผ่นรวม ${lp}` };
+    },
+    gym_rdl_hipthrust: () => {
+      const bb = isMale
+        ? (isPro ? rangeStr(70, 110, true) : rangeStr(30, 45, true))
+        : (isPro ? rangeStr(50, 85, true) : rangeStr(25, 40, true));
+      const db = isMale
+        ? (isPro ? rangeStr(18, 26) : rangeStr(8, 12))
+        : (isPro ? rangeStr(12, 18) : rangeStr(6, 10));
+      return { short: `บาร์เบลรวมแกน ${bb} | ดัมเบล ${db}/ข้าง`, detail: `กล้ามเนื้อก้นแข็งแรงมาก! Hip Thrust/RDL ใช้บาร์เบลรวมแกน ${bb} หรือดัมเบลข้างละ ${db}` };
+    },
+    gym_cable_fly_shoulder: () => {
+      const w = isMale
+        ? (isPro ? rangeStr(7.5, 12.5) : rangeStr(2.5, 5))
+        : (isPro ? rangeStr(5, 7.5) : rangeStr(2, 3.5));
+      return { short: `เคเบิลข้างละ ${w} (Face Pull ×2)`, detail: `Cable Lateral Raise ใช้ข้างละ ${w} • ส่วน Rope Face Pull สองมือใช้ประมาณ 2 เท่า` };
+    },
+    gym_arms_superset: () => {
+      const db = isMale
+        ? (isPro ? rangeStr(12, 16) : rangeStr(5, 8))
+        : (isPro ? rangeStr(6, 9) : rangeStr(2.5, 4.5));
+      const cb = isMale
+        ? (isPro ? rangeStr(22.5, 32.5) : rangeStr(10, 15))
+        : (isPro ? rangeStr(12.5, 20) : rangeStr(7.5, 12.5));
+      return { short: `ดัมเบล ${db}/ข้าง | เคเบิล ${cb}`, detail: `Curl ดัมเบลข้างละ ${db} และ Tricep Pushdown เคเบิลรวม ${cb}` };
+    },
+    gym_core_cable: () => {
+      const w = isMale
+        ? (isPro ? rangeStr(27.5, 40) : rangeStr(12.5, 20))
+        : (isPro ? rangeStr(17.5, 27.5) : rangeStr(10, 15));
+      return { short: isPro ? `เคเบิลท้อง ${w}` : `น้ำหนักตัว / เคเบิล ${w}`, detail: `Cable Crunch ตั้งน้ำหนัก ${w} เน้นม้วนซี่โครงบีบท้องไม่ใช้แขนดึง` };
+    }
+  };
+
+  if (profiles[ex.id]) {
+    return profiles[ex.id]();
+  }
+  return {
+    short: "น้ำหนักตัว (Bodyweight)",
+    detail: "ใช้น้ำหนักตัวเป็นแรงต้าน โฟกัสคุมจังหวะช้าๆ และเกร็งกล้ามเนื้อเป้าหมาย"
+  };
+}
+
 /* ================= HOME EQUIPMENT HELPERS ================= */
 function getEffectiveHomeEquipment() {
   const set = new Set(state.homeEquipment || []);
@@ -660,6 +851,15 @@ function renderHomeEquipmentUI() {
       });
 
       const customWrap = document.getElementById("customEquipmentList");
+      const plan = calculatePlan();
+      const isMale = state.gender === "male";
+      const isPro = state.level === "pro";
+      const dbSuggest = isMale
+        ? (isPro ? "ดัมเบลปรับน้ำหนัก ข้างละ 5–25 กก." : "ดัมเบลปรับน้ำหนัก ข้างละ 2–12 กก.")
+        : (isPro ? "ดัมเบลปรับน้ำหนัก ข้างละ 3–15 กก." : "ดัมเบลปรับน้ำหนัก ข้างละ 1.5–8 กก.");
+      const kbSuggest = isMale ? (isPro ? "16–24 กก." : "10–14 กก.") : (isPro ? "12–16 กก." : "6–10 กก.");
+      const hasWeights = eqArr.includes("dumbbells") || eqArr.includes("kettlebell") || customArr.some((c) => c.mapsTo === "dumbbells" || c.mapsTo === "kettlebell");
+
       customWrap.innerHTML = customArr.map((c, idx) => {
         const mapped = HOME_EQUIPMENT_LIST.find((e) => e.id === c.mapsTo);
         const mappedLabel = mapped ? ` → ใช้ชุดท่า ${mapped.label}` : " → แนะนำเสริมในวอร์ม/คาร์ดิโอ";
@@ -670,7 +870,9 @@ function renderHomeEquipmentUI() {
             <button type="button" class="custom-eq-remove" data-remove-custom-eq="${idx}" title="ลบ">✕</button>
           </span>
         `;
-      }).join("");
+      }).join("") + (hasWeights
+        ? `<div class="eq-weight-guide" style="width:100%;">⚖️ <strong>น้ำหนักอุปกรณ์ที่เหมาะกับคุณ (${isMale ? "ชาย" : "หญิง"} ${plan.weight} กก. • ${isPro ? "มืออาชีพ" : "มือใหม่"}):</strong> ${dbSuggest} • เคตเทิลเบล ${kbSuggest} (ดูน้ำหนักแนะนำเฉพาะแต่ละท่าได้ในการ์ดด้านล่างครับ)</div>`
+        : "");
 
       customWrap.querySelectorAll("[data-remove-custom-eq]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -914,6 +1116,7 @@ function renderWorkoutTab(plan) {
       const noteClass = state.level === "beginner" ? "ex-beginner-note" : "ex-pro-note";
       const restLabel = cfg.restSec > 0 ? `พัก ${cfg.restSec} วิ` : "ทำต่อเนื่อง";
       const matchedGear = state.location === "home" && ex.eqTag && effectiveEq.has(ex.eqTag);
+      const loadInfo = getRecommendedLoad(ex, plan);
 
       return `
         <article class="exercise-card ${isDone ? "done" : ""}">
@@ -927,6 +1130,7 @@ function renderWorkoutTab(plan) {
             </div>
             <div class="ex-specs">
               <span class="spec-pill spec-pill--sets">${cfg.sets} เซ็ต × ${cfg.reps}</span>
+              <span class="spec-pill spec-pill--weight">⚖️ ${loadInfo.short}</span>
               <span class="spec-pill">⏱️ ${restLabel}</span>
               <span class="spec-pill">🎯 ${ex.muscle}</span>
               <span class="spec-pill">🧰 ${ex.equipment}</span>
@@ -1009,6 +1213,8 @@ function renderWorkoutTab(plan) {
 function openExerciseModal(exId) {
   const ex = EXERCISES[exId];
   if (!ex) return;
+  const plan = calculatePlan();
+  const loadInfo = getRecommendedLoad(ex, plan);
   const cfg = state.level === "beginner" ? ex.beginner : ex.pro;
   const altCfg = state.level === "beginner" ? ex.pro : ex.beginner;
   const altLabel = state.level === "beginner" ? "🏆 หากอัปเกรดเป็นฉบับมืออาชีพ" : "🌱 ตัวเลือกฉบับมือใหม่";
@@ -1020,8 +1226,15 @@ function openExerciseModal(exId) {
 
     <div class="ex-specs">
       <span class="spec-pill spec-pill--sets">${cfg.sets} เซ็ต × ${cfg.reps}</span>
+      <span class="spec-pill spec-pill--weight">⚖️ ${loadInfo.short}</span>
       <span class="spec-pill">⏱️ พัก ${cfg.restSec} วินาที</span>
       <span class="spec-pill">🌬️ ${ex.breathing}</span>
+    </div>
+
+    <div class="modal-box" style="background:var(--amber-soft);border:1px solid rgba(234,88,12,0.28);color:#9a3412;margin-top:10px;">
+      <strong>⚖️ น้ำหนักที่แนะนำเฉพาะคุณ (${state.gender === "male" ? "ชาย" : "หญิง"} ${plan.weight} กก. • ${state.level === "beginner" ? "มือใหม่" : "มืออาชีพ"}):</strong><br/>
+      ${loadInfo.detail}<br/>
+      <span style="font-size:0.8rem;opacity:0.9;">• <strong>วิธีเช็คว่าหนักพอดีไหม:</strong> 2 ครั้งสุดท้ายของเซ็ตต้องรู้สึกตึงและออกแรงจริงแต่ยังคุมฟอร์มสวย — ถ้ายกครบแล้วเหลือแรงเกิน 4 ครั้งให้เพิ่มน้ำหนัก +1–2.5 กก. ในรอบถัดไป</span>
     </div>
 
     <h4 style="margin-top:14px;">ขั้นตอนการเล่นทีละสเต็ป</h4>
