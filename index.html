@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#059669" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="FitCraft TH" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <title>FitCraft TH — วางแผนลดน้ำหนัก เพิ่มกล้ามเนื้อ ปั้นหุ่นในฝันเฉพาะคุณ</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Top Navigation -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#planner" class="brand" data-tab="planner">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <path d="M4 14.5L9.5 9L13.5 13L20 6.5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M15.5 6.5H20V11" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M4 19H20" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity="0.45"/>
+          </svg>
+        </span>
+        <div>
+          <span class="brand-name">FitCraft<span class="brand-accent">TH</span></span>
+          <span class="brand-sub">ออกแบบหุ่น โภชนาการ & ตารางฝึกเฉพาะคุณ</span>
+        </div>
+      </a>
+
+      <nav class="nav-tabs" aria-label="เมนูหลัก">
+        <button class="nav-tab active" data-tab="planner">
+          <span class="nav-icon">🎯</span>
+          <span>ออกแบบหุ่น</span>
+        </button>
+        <button class="nav-tab" data-tab="workout">
+          <span class="nav-icon">🏋️</span>
+          <span>ตารางออกกำลังกาย</span>
+        </button>
+        <button class="nav-tab" data-tab="nutrition">
+          <span class="nav-icon">🥗</span>
+          <span>คุมอาหารรายวัน</span>
+        </button>
+        <button class="nav-tab" data-tab="timeline">
+          <span class="nav-icon">📈</span>
+          <span>ระยะเวลา & ผลลัพธ์</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <button type="button" class="btn btn-outline btn-sm install-app-btn" id="installAppBtn" title="ติดตั้งลงหน้าจอมือถือใช้งานเหมือนแอพ">
+          <span>📱</span><span>ติดตั้งเป็นแอพ</span>
+        </button>
+        <div class="topbar-actions">
+          <div class="profile-pill" id="topbarProfilePill" title="สรุปแผนปัจจุบันของคุณ">
+            <span class="pill-dot"></span>
+            <span id="topbarSummaryText">ลีนกระชับ • ที่บ้าน • มือใหม่</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="main-wrap">
+    <div class="container">
+
+      <!-- Quick KPI Summary Banner (Visible across tabs once configured) -->
+      <section class="summary-strip" id="summaryStrip" aria-label="สรุปแผนสุขภาพของคุณ">
+        <div class="summary-card summary-card--dark">
+          <div class="summary-label">เป้าหมายแคลอรี่ต่อวัน</div>
+          <div class="summary-value-row">
+            <span class="summary-value num" id="kpiCalories">1,850</span>
+            <span class="summary-unit">kcal/วัน</span>
+          </div>
+          <div class="summary-sub" id="kpiCalorieNote">BMR 1,540 • TDEE 2,250 (-400 kcal)</div>
+        </div>
+
+        <div class="summary-card">
+          <div class="summary-label">โปรตีนเป้าหมาย</div>
+          <div class="summary-value-row">
+            <span class="summary-value num text-emerald" id="kpiProtein">135</span>
+            <span class="summary-unit">กรัม/วัน</span>
+          </div>
+          <div class="summary-sub" id="kpiMacrosSub">คาร์บ 185g • ไขมัน 55g</div>
+        </div>
+
+        <div class="summary-card">
+          <div class="summary-label">ความถี่ & เวลาฝึก</div>
+          <div class="summary-value-row">
+            <span class="summary-value num" id="kpiSchedule">4 วัน</span>
+            <span class="summary-unit" id="kpiDurationPerDay">× 25–30 นาที</span>
+          </div>
+          <div class="summary-sub" id="kpiPlaceLevel">ที่บ้าน • มือใหม่</div>
+        </div>
+
+        <div class="summary-card">
+          <div class="summary-label">ระยะเวลาเห็นผลชัดเจน</div>
+          <div class="summary-value-row">
+            <span class="summary-value num text-amber" id="kpiWeeks">12</span>
+            <span class="summary-unit">สัปดาห์</span>
+          </div>
+          <div class="summary-sub" id="kpiGoalDelta">เป้าหมาย -6.0 กก. (ปลอดภัย)</div>
+        </div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- TAB 1: PLANNER / BODY DESIGNER                            -->
+      <!-- ========================================================= -->
+      <section class="tab-panel active" id="tab-planner">
+        <div class="hero-intro">
+          <div>
+            <span class="eyebrow">SMART FITNESS & NUTRITION PLANNER</span>
+            <h1>ออกแบบหุ่นในฝันที่เข้ากับชีวิตจริงของคุณ</h1>
+            <p class="hero-desc">
+              เลือกหุ่นที่อยากได้ กรอกข้อมูลร่างกาย เลือกเวลาที่คุณมีจริง (คนทำงานเวลาน้อย หรือคนมีเวลาจัดเต็ม) สถานที่ (บ้าน/ยิม) และระดับประสบการณ์ ระบบจะคำนวณแคลอรี่ จัดตารางอาหาร และออกแบบท่าเล่นรายวันให้ทันที
+            </p>
+          </div>
+          <div class="hero-cta-group">
+            <button class="btn btn-primary btn-lg" id="goToWorkoutBtn">
+              ดูตารางออกกำลังกายของฉัน →
+            </button>
+            <button class="btn btn-outline" id="resetDefaultBtn">รีเซ็ตค่าเริ่มต้น</button>
+          </div>
+        </div>
+
+        <div class="planner-grid">
+          <!-- Step 1: Choose Desired Body Type -->
+          <div class="card card--full">
+            <div class="card-header">
+              <div>
+                <span class="step-badge">ขั้นตอนที่ 1</span>
+                <h2>เลือกเพศ & หุ่นในฝันที่คุณต้องการ</h2>
+                <p class="muted">คลิกเลือกรูปร่างเป้าหมาย ระบบจะปรับสัดส่วนกล้ามเนื้อ คาร์ดิโอ และโปรตีนให้เหมาะสม</p>
+              </div>
+              <div class="segmented" id="genderToggle" role="group" aria-label="เลือกเพศ">
+                <button type="button" class="seg-btn active" data-gender="male">👨 ผู้ชาย</button>
+                <button type="button" class="seg-btn" data-gender="female">👩 ผู้หญิง</button>
+              </div>
+            </div>
+
+            <div class="physique-grid" id="physiqueGrid">
+              <!-- Populated dynamically by app.js -->
+            </div>
+          </div>
+
+          <!-- Step 2: Goal & Body Metrics -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <span class="step-badge">ขั้นตอนที่ 2</span>
+                <h2>เป้าหมาย & ข้อมูลร่างกาย</h2>
+                <p class="muted">ใช้สูตร Mifflin-St Jeor คำนวณการเผาผลาญเฉพาะบุคคล</p>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="field-label">เป้าหมายหลักตอนนี้</label>
+              <div class="choice-grid choice-grid--2" id="goalChoices">
+                <button type="button" class="choice-card active" data-goal="lose_fat">
+                  <span class="choice-emoji">🔥</span>
+                  <div>
+                    <strong>ลดน้ำหนัก / ลดไขมัน</strong>
+                    <span>ลดพุง ลดสัดส่วน คุมแคลอรี่ติดลบ</span>
+                  </div>
+                </button>
+                <button type="button" class="choice-card" data-goal="build_muscle">
+                  <span class="choice-emoji">💪</span>
+                  <div>
+                    <strong>เพิ่มกล้ามเนื้อ</strong>
+                    <span>เพิ่มน้ำหนักแบบคลีน เน้นเวทเทรนนิ่ง</span>
+                  </div>
+                </button>
+                <button type="button" class="choice-card" data-goal="recomp">
+                  <span class="choice-emoji">⚡</span>
+                  <div>
+                    <strong>ลดไขมัน + สร้างกล้าม</strong>
+                    <span>ปั้นหุ่นเฟิร์ม ลีนชัด น้ำหนักคงที่</span>
+                  </div>
+                </button>
+                <button type="button" class="choice-card" data-goal="health">
+                  <span class="choice-emoji">❤️</span>
+                  <div>
+                    <strong>ฟิต & สุขภาพดี</strong>
+                    <span>ไม่เหนื่อยง่าย ลดออฟฟิศซินโดรม</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div class="metrics-grid">
+              <div class="input-box">
+                <label for="inputAge">อายุ (ปี)</label>
+                <input type="number" id="inputAge" min="15" max="75" value="28" />
+              </div>
+              <div class="input-box">
+                <label for="inputHeight">ส่วนสูง (ซม.)</label>
+                <input type="number" id="inputHeight" min="130" max="220" value="172" />
+              </div>
+              <div class="input-box">
+                <label for="inputWeight">น้ำหนักปัจจุบัน (กก.)</label>
+                <input type="number" id="inputWeight" min="35" max="180" step="0.5" value="74" />
+              </div>
+              <div class="input-box">
+                <label for="inputTargetWeight">น้ำหนักเป้าหมาย (กก.)</label>
+                <input type="number" id="inputTargetWeight" min="35" max="150" step="0.5" value="67" />
+              </div>
+            </div>
+
+            <div class="bmi-bar-card" id="bmiCard">
+              <div class="bmi-top">
+                <div>
+                  <span class="muted">ค่าดัชนีมวลกาย (BMI)</span>
+                  <div class="bmi-number-row">
+                    <strong class="num" id="bmiValue">25.0</strong>
+                    <span class="status-tag" id="bmiLabel">น้ำหนักเกินเล็กน้อย</span>
+                  </div>
+                </div>
+                <div class="bmi-ideal">
+                  <span class="muted">น้ำหนักมาตรฐานที่แนะนำ</span>
+                  <strong class="num" id="idealWeightRange">55 – 68 กก.</strong>
+                </div>
+              </div>
+              <div class="bmi-track">
+                <div class="bmi-zone bmi-under"></div>
+                <div class="bmi-zone bmi-normal"></div>
+                <div class="bmi-zone bmi-over"></div>
+                <div class="bmi-zone bmi-obese"></div>
+                <div class="bmi-marker" id="bmiMarker" style="left: 52%;"></div>
+              </div>
+              <div class="bmi-scale">
+                <span>&lt;18.5 ผอม</span>
+                <span>18.5–22.9 สมส่วน</span>
+                <span>23–24.9 ท้วม</span>
+                <span>25+ อ้วน</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Step 3: Lifestyle, Location & Experience -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <span class="step-badge">ขั้นตอนที่ 3</span>
+                <h2>เวลาว่าง สถานที่ & ระดับของคุณ</h2>
+                <p class="muted">ปรับโปรแกรมให้ทำได้ต่อเนื่องจริงในชีวิตประจำวัน</p>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="field-label">ไลฟ์สไตล์และเวลาที่มี</label>
+              <div class="choice-grid choice-grid--2" id="lifestyleChoices">
+                <button type="button" class="choice-card active" data-lifestyle="busy">
+                  <span class="choice-emoji">💼</span>
+                  <div>
+                    <strong>คนทำงาน / เวลาน้อย</strong>
+                    <span>20–30 นาที/วัน • 3–4 วัน/สัปดาห์<br/>เน้นท่าคุ้มเวลา + อาหารหาซื้อง่าย</span>
+                  </div>
+                </button>
+                <button type="button" class="choice-card" data-lifestyle="flexible">
+                  <span class="choice-emoji">🕒</span>
+                  <div>
+                    <strong>คนมีเวลา / จัดเต็ม</strong>
+                    <span>50–70 นาที/วัน • 5–6 วัน/สัปดาห์<br/>ฝึกแยกส่วนละเอียด + ปั้นกล้ามเต็มที่</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="field-label">สถานที่ออกกำลังกาย</label>
+              <div class="choice-grid choice-grid--2" id="locationChoices">
+                <button type="button" class="choice-card active" data-location="home">
+                  <span class="choice-emoji">🏠</span>
+                  <div>
+                    <strong>ออกกำลังกายที่บ้าน</strong>
+                    <span>เลือกอุปกรณ์ที่มีได้ (หรือ Bodyweight ล้วน)</span>
+                  </div>
+                </button>
+                <button type="button" class="choice-card" data-location="gym">
+                  <span class="choice-emoji">🏋️‍♂️</span>
+                  <div>
+                    <strong>ออกกำลังกายที่ยิม / ฟิตเนส</strong>
+                    <span>บาร์เบล ดัมเบล เคเบิล และเครื่องแมชชีนครบ</span>
+                  </div>
+                </button>
+              </div>
+              <div class="planner-eq-hint" id="plannerEqHint">
+                <!-- Quick home equipment chips synced with Workout tab -->
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="field-label">ระดับประสบการณ์ออกกำลังกาย</label>
+              <div class="choice-grid choice-grid--2" id="levelChoices">
+                <button type="button" class="choice-card active" data-level="beginner">
+                  <span class="choice-emoji">🌱</span>
+                  <div>
+                    <strong>ฉบับมือใหม่ (Beginner)</strong>
+                    <span>เน้นท่าพื้นฐาน โฟกัสฟอร์มถูกต้อง ปลอดภัย ไม่บาดเจ็บ</span>
+                  </div>
+                </button>
+                <button type="button" class="choice-card" data-level="pro">
+                  <span class="choice-emoji">🏆</span>
+                  <div>
+                    <strong>ฉบับมืออาชีพ (Pro / Advanced)</strong>
+                    <span>เพิ่มความเข้มข้น Progressive Overload, Tempo, Superset</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="field-label">กิจกรรมระหว่างวัน (นอกเหนือจากออกกำลังกาย)</label>
+              <select id="inputActivity" class="select-input">
+                <option value="1.2">นั่งทำงานออฟฟิศ / Work from Home เดินน้อย</option>
+                <option value="1.375" selected>ทำงานทั่วไป เดินไปมาบ้าง (4,000–7,000 ก้าว/วัน)</option>
+                <option value="1.55">เคลื่อนไหวบ่อย ยืน/เดินเยอะ (8,000–10,000 ก้าว/วัน)</option>
+                <option value="1.725">ทำงานใช้แรงงาน หรือแอคทีฟมากทั้งวัน</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Instant Personalized Blueprint Preview -->
+        <div class="blueprint-banner" id="blueprintBanner">
+          <div class="blueprint-text">
+            <span class="eyebrow eyebrow--light">แผนของคุณพร้อมแล้ว</span>
+            <h3 id="blueprintTitle">แผนปั้นหุ่นลีนกระชับสำหรับคนทำงาน — ที่บ้าน (ฉบับมือใหม่)</h3>
+            <p id="blueprintDesc">
+              ฝึก 4 วัน/สัปดาห์ ครั้งละ 25–30 นาที คุมแคลอรี่วันละ 1,850 kcal เน้นโปรตีนสูง 135g พร้อมเมนูร้านตามสั่งและ 7-11 ที่กินได้จริงทุกวัน
+            </p>
+          </div>
+          <div class="blueprint-actions">
+            <button class="btn btn-white" data-jump="workout">เปิดตารางฝึก 7 วัน</button>
+            <button class="btn btn-glass" data-jump="nutrition">ดูเมนูอาหารรายวัน</button>
+            <button class="btn btn-glass" data-jump="timeline">ดูกราฟผลลัพธ์</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- TAB 2: WORKOUT PLANNER                                    -->
+      <!-- ========================================================= -->
+      <section class="tab-panel" id="tab-workout">
+        <div class="section-header">
+          <div>
+            <span class="eyebrow">DAILY WORKOUT BLUEPRINT</span>
+            <h2>ตารางออกกำลังกายรายวันเฉพาะคุณ</h2>
+            <p class="muted" id="workoutSubtitle">สลับโหมด บ้าน/ยิม, มือใหม่/มืออาชีพ หรือคนทำงาน/คนมีเวลา เพื่อเปรียบเทียบได้ทันที</p>
+          </div>
+
+          <div class="quick-switches">
+            <div class="segmented segmented--sm" id="quickLocationSwitch">
+              <button type="button" class="seg-btn active" data-val="home">🏠 ที่บ้าน</button>
+              <button type="button" class="seg-btn" data-val="gym">🏋️ ที่ยิม</button>
+            </div>
+            <div class="segmented segmented--sm" id="quickLevelSwitch">
+              <button type="button" class="seg-btn active" data-val="beginner">🌱 มือใหม่</button>
+              <button type="button" class="seg-btn" data-val="pro">🏆 มืออาชีพ</button>
+            </div>
+            <div class="segmented segmented--sm" id="quickLifestyleSwitch">
+              <button type="button" class="seg-btn active" data-val="busy">💼 เวลาน้อย</button>
+              <button type="button" class="seg-btn" data-val="flexible">🕒 มีเวลา</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Home Equipment Selector Panel (shown when location === 'home') -->
+        <div class="card equipment-panel" id="homeEquipmentPanel">
+          <div class="equipment-panel-head">
+            <div>
+              <span class="step-badge">🧰 HOME GYM SETUP</span>
+              <h3>เลือกอุปกรณ์ออกกำลังกายที่คุณมีที่บ้าน</h3>
+              <p class="muted small">ติ๊กเลือกอุปกรณ์ที่มี (หรือพิมพ์เพิ่มเอง) ตารางฝึกและท่าเล่นทั้ง 7 วันจะปรับให้เข้ากับอุปกรณ์ของคุณทันที</p>
+            </div>
+            <button type="button" class="link-btn" id="clearHomeEqBtn">ใช้ Bodyweight ล้วน (ไม่มีอุปกรณ์)</button>
+          </div>
+
+          <div class="equipment-chips" id="homeEquipmentChips">
+            <!-- Populated dynamically -->
+          </div>
+
+          <form class="equipment-custom-form" id="customEquipmentForm">
+            <input type="text" id="customEquipmentInput" class="equipment-input" placeholder="มีเครื่องอื่นอีกไหม? พิมพ์เพิ่ม เช่น จักรยานปั่น, บาร์เบล, เชือกกระโดด, สเต็ปเปอร์, TRX..." />
+            <button type="submit" class="btn btn-primary btn-sm">+ เพิ่มอุปกรณ์</button>
+          </form>
+
+          <div class="custom-eq-list" id="customEquipmentList">
+            <!-- User-added custom equipment tags -->
+          </div>
+        </div>
+
+        <!-- Weekly Day Strip -->
+        <div class="day-strip" id="workoutDayStrip">
+          <!-- Populated dynamically for Mon-Sun -->
+        </div>
+
+        <!-- Selected Day Content -->
+        <div class="workout-layout">
+          <div class="workout-main">
+            <div class="day-hero-card" id="dayHeroCard">
+              <!-- Populated dynamically -->
+            </div>
+
+            <!-- Exercise List -->
+            <div class="exercise-list" id="exerciseList">
+              <!-- Populated dynamically -->
+            </div>
+          </div>
+
+          <!-- Sticky Right Panel: Timer & Technique Guide -->
+          <aside class="workout-sidebar">
+            <div class="card timer-card">
+              <div class="timer-header">
+                <h3>⏱️ ตัวจับเวลาพักระหว่างเซ็ต</h3>
+                <span class="badge badge--emerald" id="timerStateLabel">พร้อมใช้งาน</span>
+              </div>
+              <div class="timer-display num" id="timerDisplay">01:00</div>
+              <div class="timer-presets">
+                <button type="button" class="chip-btn" data-timer="30">30 วิ</button>
+                <button type="button" class="chip-btn active" data-timer="60">60 วิ</button>
+                <button type="button" class="chip-btn" data-timer="90">90 วิ</button>
+                <button type="button" class="chip-btn" data-timer="120">2 นาที</button>
+              </div>
+              <div class="timer-controls">
+                <button type="button" class="btn btn-primary" id="timerStartBtn">เริ่มจับเวลา</button>
+                <button type="button" class="btn btn-outline" id="timerResetBtn">รีเซ็ต</button>
+              </div>
+            </div>
+
+            <div class="card progress-card">
+              <h3>✅ ความคืบหน้าวันนี้</h3>
+              <div class="progress-ring-row">
+                <div class="progress-bar-wrap">
+                  <div class="progress-bar-fill" id="todayProgressFill" style="width: 0%;"></div>
+                </div>
+                <strong class="num" id="todayProgressText">0 / 0 ท่า</strong>
+              </div>
+              <p class="muted small" id="todayProgressHint">ติ๊กถูกที่แต่ละท่าเมื่อเล่นครบเซ็ตเพื่อบันทึกความสำเร็จ</p>
+              <button type="button" class="btn btn-outline btn-sm btn-full" id="clearChecksBtn">ล้างเช็คลิสต์วันนี้</button>
+            </div>
+
+            <div class="card guide-card" id="levelGuideCard">
+              <!-- Dynamic Beginner vs Pro coaching card -->
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- TAB 3: NUTRITION & DAILY MEALS                            -->
+      <!-- ========================================================= -->
+      <section class="tab-panel" id="tab-nutrition">
+        <div class="section-header">
+          <div>
+            <span class="eyebrow">DAILY NUTRITION & MEAL PLAN</span>
+            <h2>แผนคุมอาหาร & แนะนำการกินแต่ละวัน</h2>
+            <p class="muted">ออกแบบตามแคลอรี่และมาโครของคุณ สลับเมนูได้ตามใจ พร้อมสูตรเลือกกินแบบคนทำงาน</p>
+          </div>
+          <div class="quick-switches">
+            <div class="segmented segmented--sm" id="mealModeSwitch">
+              <button type="button" class="seg-btn active" data-mode="busy">🏪 คนทำงาน (ร้านตามสั่ง / 7-11)</button>
+              <button type="button" class="seg-btn" data-mode="prep">🍳 สายทำกินเอง (คลีน / Meal Prep)</button>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" id="shuffleMealsBtn">🔀 สุ่มเมนูชุดใหม่</button>
+          </div>
+        </div>
+
+        <!-- Nutrition Dashboard Row -->
+        <div class="nutrition-top-grid">
+          <div class="card macro-overview-card">
+            <div class="macro-header">
+              <div>
+                <h3>เป้าหมายสารอาหารต่อวัน</h3>
+                <p class="muted small" id="macroStrategyText">คุมแคลอรี่ติดลบอย่างพอดี โปรตีนสูงเพื่อรักษามวลกล้ามเนื้อ</p>
+              </div>
+              <div class="cal-pill">
+                <span class="num" id="nutriCalTarget">1,850</span>
+                <small>kcal</small>
+              </div>
+            </div>
+
+            <div class="macro-bars" id="macroBars">
+              <!-- Populated dynamically -->
+            </div>
+
+            <div class="meal-total-compare" id="mealTotalCompare">
+              <!-- Actual sum of selected meals vs target -->
+            </div>
+          </div>
+
+          <div class="card water-card">
+            <div class="water-header">
+              <div>
+                <h3>💧 เป้าหมายดื่มน้ำวันนี้</h3>
+                <p class="muted small">คำนวณจากน้ำหนักตัวและกิจกรรมฝึก</p>
+              </div>
+              <strong class="water-target num" id="waterTargetLiters">2.6 ลิตร</strong>
+            </div>
+            <div class="water-glasses" id="waterGlasses">
+              <!-- Interactive glass buttons -->
+            </div>
+            <div class="water-footer">
+              <span class="muted small" id="waterStatusText">ดื่มแล้ว 0 / 10 แก้ว (แก้วละ 250 มล.)</span>
+              <button type="button" class="link-btn" id="resetWaterBtn">รีเซ็ต</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Smart Canteen / Cafeteria Menu Picker -->
+        <div class="card canteen-card" id="canteenCard">
+          <div class="card-header">
+            <div>
+              <span class="step-badge">🍱 SMART CANTEEN ADVISOR</span>
+              <h2>พิมพ์เมนูโรงอาหาร / กับข้าวถาดที่มีวันนี้ ให้ระบบช่วยเลือก!</h2>
+              <p class="muted">พิมพ์รายการอาหาร (คั่นด้วย <strong>เว้นวรรค</strong>, เครื่องหมาย `,` หรือขึ้นบรรทัดใหม่) ระบบจะจัดอันดับเมนู พร้อมเลือกโหมด <strong>กับข้าวถาด (สั่งปรุงใหม่ไม่ได้)</strong> หรือ <strong>ร้านตามสั่ง</strong> ได้</p>
+            </div>
+            <div class="canteen-slot-wrap">
+              <label for="canteenMealSlot" class="muted small">สำหรับ:</label>
+              <select id="canteenMealSlot" class="select-input select-input--compact">
+                <option value="breakfast">🌅 มื้อเช้า</option>
+                <option value="lunch" selected>☀️ มื้อกลางวัน</option>
+                <option value="snack">⚡ ของว่าง / บ่าย</option>
+                <option value="dinner">🌙 มื้อเย็น</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="canteen-mode-bar">
+            <div class="segmented segmented--sm" id="canteenStyleSwitch">
+              <button type="button" class="seg-btn active" data-style="tray">🍛 กับข้าวถาด / ข้าวราดแกง (ปรับสูตรไม่ได้)</button>
+              <button type="button" class="seg-btn" data-style="ordered">🍳 ร้านตามสั่ง / ก๋วยเตี๋ยว (สั่งแม่ค้าปรับได้)</button>
+            </div>
+
+            <div class="canteen-presets" style="margin-bottom:0;">
+              <span class="muted small">ตัวอย่าง:</span>
+              <button type="button" class="chip-btn" data-preset="tray">🍛 ร้านข้าวราดแกง</button>
+              <button type="button" class="chip-btn" data-preset="office">🏢 โรงอาหารออฟฟิศ</button>
+              <button type="button" class="chip-btn" data-preset="foodcourt">🏬 ฟู้ดคอร์ท</button>
+              <button type="button" class="chip-btn" data-preset="cafe">☕ คาเฟ่</button>
+            </div>
+          </div>
+
+          <div class="canteen-input-row">
+            <textarea id="canteenInput" rows="2" class="canteen-textarea" placeholder="พิมพ์เมนูที่มีวันนี้ เช่น ลาบหมู ต้มจืด ผัดกะเพราหน่อไม้ น้ำพริกปลาทู แกงเขียวหวาน..."></textarea>
+            <div class="canteen-input-actions">
+              <button type="button" class="btn btn-primary" id="analyzeCanteenBtn">🔍 วิเคราะห์ & แนะนำเมนู</button>
+              <button type="button" class="btn btn-outline btn-sm" id="clearCanteenBtn">ล้างข้อความ</button>
+            </div>
+          </div>
+
+          <div class="canteen-results" id="canteenResults">
+            <!-- Populated dynamically by app.js -->
+          </div>
+        </div>
+
+        <!-- 4 Daily Meal Cards -->
+        <div class="meals-grid" id="mealsGrid">
+          <!-- Populated dynamically -->
+        </div>
+
+        <!-- Practical Thai Eating Rules -->
+        <div class="card tips-banner" id="nutritionTipsCard">
+          <!-- Populated dynamically based on goal + lifestyle -->
+        </div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- TAB 4: TIMELINE & EXPECTED RESULTS                        -->
+      <!-- ========================================================= -->
+      <section class="tab-panel" id="tab-timeline">
+        <div class="section-header">
+          <div>
+            <span class="eyebrow">RESULTS PROJECTION & MILESTONES</span>
+            <h2>ระยะเวลาและผลลัพธ์ที่จะเกิดขึ้นกับร่างกายคุณ</h2>
+            <p class="muted">ประมาณการตามหลักสรีรศาสตร์เมื่อทำตามแผนอาหารและออกกำลังกายอย่างสม่ำเสมอ 80–90%</p>
+          </div>
+        </div>
+
+        <!-- Projection Chart + Key Stats -->
+        <div class="timeline-top-grid">
+          <div class="card chart-card">
+            <div class="card-header-inline">
+              <div>
+                <h3>กราฟเปรียบเทียบ: น้ำหนักคาดการณ์ vs น้ำหนักจริง</h3>
+                <p class="muted small" id="chartSubtitle">จาก 74.0 กก. → 67.0 กก. ภายใน 12 สัปดาห์</p>
+              </div>
+              <span class="badge badge--emerald" id="paceBadge">อัตราปลอดภัย 0.55 กก./สัปดาห์</span>
+            </div>
+            <div class="chart-legend">
+              <span class="legend-item"><span class="legend-line legend-line--plan"></span> เส้นคาดการณ์ตามแผน (ทฤษฎี)</span>
+              <span class="legend-item"><span class="legend-line legend-line--actual"></span> น้ำหนักจริงที่คุณบันทึก</span>
+            </div>
+            <div class="chart-container" id="projectionChart">
+              <!-- SVG Chart rendered by app.js -->
+            </div>
+            <div class="formula-note" id="formulaNote">
+              <!-- Transparent explanation of how weeks are calculated -->
+            </div>
+          </div>
+
+          <div class="card outcome-summary-card" id="outcomeSummaryCard">
+            <!-- Populated dynamically -->
+          </div>
+        </div>
+
+        <!-- Adaptive Reality Check & Auto-Calibration Coach -->
+        <div class="card adaptive-card" id="adaptiveCoachCard">
+          <!-- Populated dynamically based on check-ins -->
+        </div>
+
+        <!-- Phase Milestones -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <span class="step-badge">ROADMAP</span>
+              <h2>สิ่งที่ร่างกายจะเปลี่ยนแปลงในแต่ละช่วงเวลา</h2>
+              <p class="muted">รู้ล่วงหน้าว่าจะเจออะไร เพื่อให้มีกำลังใจและไม่ท้อกลางทาง</p>
+            </div>
+          </div>
+          <div class="milestones-grid" id="milestonesGrid">
+            <!-- Populated dynamically -->
+          </div>
+        </div>
+
+        <!-- Weekly Check-in Weight Tracker -->
+        <div class="card tracker-card">
+          <div class="card-header-inline">
+            <div>
+              <h2>📝 บันทึกน้ำหนัก & รอบเอวจริงทุกสัปดาห์ (เพื่อให้ระบบตรวจผลจริง)</h2>
+              <p class="muted small">ชั่งตอนเช้าหลังเข้าห้องน้ำก่อนกินอาหาร ระบบจะเทียบกับกราฟคาดการณ์และแจ้งเตือนทันทีถ้าต้องปรับแคลอรี่</p>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" id="demoCheckinBtn">🧪 ลองจำลองผล 4 สัปดาห์</button>
+          </div>
+          <form class="checkin-form" id="checkinForm">
+            <div class="input-box">
+              <label for="logDate">วันที่</label>
+              <input type="date" id="logDate" required />
+            </div>
+            <div class="input-box">
+              <label for="logWeight">น้ำหนักจริง (กก.)</label>
+              <input type="number" id="logWeight" step="0.1" min="30" max="200" placeholder="เช่น 73.2" required />
+            </div>
+            <div class="input-box">
+              <label for="logWaist">รอบเอว (ซม. - ไม่บังคับ)</label>
+              <input type="number" id="logWaist" step="0.5" min="45" max="160" placeholder="เช่น 84" />
+            </div>
+            <div class="input-box input-box--grow">
+              <label for="logNote">บันทึกสั้นๆ (พลังงาน / การฝึก / อาหาร)</label>
+              <input type="text" id="logNote" placeholder="เช่น ครบ 4 วัน กินโปรตีนถึง ไม่หิวดึก" />
+            </div>
+            <button type="submit" class="btn btn-primary">บันทึกผลจริง</button>
+          </form>
+
+          <div class="checkin-list" id="checkinList">
+            <!-- Populated dynamically -->
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="mobile-nav" aria-label="เมนูมือถือ">
+    <button class="mobile-nav-btn active" data-tab="planner">
+      <span>🎯</span><small>ออกแบบหุ่น</small>
+    </button>
+    <button class="mobile-nav-btn" data-tab="workout">
+      <span>🏋️</span><small>ฝึกซ้อม</small>
+    </button>
+    <button class="mobile-nav-btn" data-tab="nutrition">
+      <span>🥗</span><small>อาหาร</small>
+    </button>
+    <button class="mobile-nav-btn" data-tab="timeline">
+      <span>📈</span><small>ผลลัพธ์</small>
+    </button>
+  </nav>
+
+  <!-- Exercise Detail Modal -->
+  <div class="modal-backdrop" id="exerciseModal" aria-hidden="true">
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <button type="button" class="modal-close" id="modalCloseBtn" aria-label="ปิด">✕</button>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

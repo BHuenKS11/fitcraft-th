@@ -1,0 +1,2620 @@
+/* =====================================================================
+   FitCraft TH — Core Engine, Interactive Planner, Workouts & Charts
+   ===================================================================== */
+
+const STORAGE_KEY = "fitcraft_th_state_v1";
+
+const DEFAULT_STATE = {
+  activeTab: "planner",
+  gender: "male",
+  physique: "lean",
+  goal: "lose_fat",
+  age: 28,
+  height: 172,
+  weight: 74,
+  targetWeight: 67,
+  activity: 1.375,
+  lifestyle: "busy",      // busy | flexible
+  location: "home",       // home | gym
+  homeEquipment: [],      // e.g. ["dumbbells", "pullup_bar", "treadmill"]
+  customEquipment: [],    // e.g. [{ name: "จักรยานปั่น", mapsTo: "treadmill" }]
+  level: "beginner",      // beginner | pro
+  selectedDayIdx: 0,      // 0..6 (Mon..Sun)
+  mealMode: "busy",       // busy | prep
+  mealIndices: { breakfast: 0, lunch: 0, snack: 0, dinner: 0 },
+  canteenSlot: "lunch",
+  canteenStyle: "tray",   // tray (กับข้าวถาด) | ordered (ร้านตามสั่ง)
+  canteenInput: "",
+  customMeals: {},        // { breakfast?, lunch?, snack?, dinner? }
+  waterCount: 0,
+  calorieCalibration: 0,  // adaptive kcal offset from real weight check-ins
+  checkedExercises: {},   // { "dayIdx_exId": true }
+  checkins: []            // [{ id, date, weight, waist?, note }]
+};
+
+let state = loadState();
+
+// Timer state (in-memory)
+let timerTotalSec = 60;
+let timerRemainSec = 60;
+let timerInterval = null;
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return structuredClone(DEFAULT_STATE);
+    const parsed = JSON.parse(raw);
+    return {
+      ...structuredClone(DEFAULT_STATE),
+      ...parsed,
+      mealIndices: { ...DEFAULT_STATE.mealIndices, ...(parsed.mealIndices || {}) },
+      customMeals: { ...(parsed.customMeals || {}) },
+      checkedExercises: { ...(parsed.checkedExercises || {}) },
+      homeEquipment: Array.isArray(parsed.homeEquipment) ? parsed.homeEquipment : [],
+      customEquipment: Array.isArray(parsed.customEquipment) ? parsed.customEquipment : [],
+      checkins: Array.isArray(parsed.checkins) ? parsed.checkins : []
+    };
+  } catch {
+    return structuredClone(DEFAULT_STATE);
+  }
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/* ================= PHYSIOLOGY & METRICS ENGINE ================= */
+function getPhysiqueObj() {
+  const list = PHYSIQUES[state.gender] || PHYSIQUES.male;
+  return list.find((p) => p.id === state.physique) || list[0];
+}
+
+function calculatePlan() {
+  const age = clamp(Number(state.age) || 28, 15, 80);
+  const height = clamp(Number(state.height) || 170, 130, 220);
+  const weight = clamp(Number(state.weight) || 70, 35, 180);
+  const targetWeight = clamp(Number(state.targetWeight) || weight, 35, 160);
+  const activity = Number(state.activity) || 1.375;
+
+  const heightM = height / 100;
+  const bmi = weight / (heightM * heightM);
+
+  // Asian BMI Cutoffs (WHO Asia-Pacific)
+  let bmiLabel = "สมส่วน (ปกติ)";
+  let bmiColor = "#059669";
+  if (bmi < 18.5) {
+    bmiLabel = "น้ำหนักน้อยกว่าเกณฑ์";
+    bmiColor = "#2563eb";
+  } else if (bmi < 23.0) {
+    bmiLabel = "สมส่วน สุขภาพดี";
+    bmiColor = "#059669";
+  } else if (bmi < 25.0) {
+    bmiLabel = "ท้วม / เริ่มมีไขมันสะสม";
+    bmiColor = "#d97706";
+  } else if (bmi < 30.0) {
+    bmiLabel = "น้ำหนักเกิน (อ้วนระดับ 1)";
+    bmiColor = "#ea580c";
+  } else {
+    bmiLabel = "อ้วนระดับ 2 (ควรลดไขมัน)";
+    bmiColor = "#dc2626";
+  }
+
+  const idealMin = Math.round(18.5 * heightM * heightM);
+  const idealMax = Math.round(22.9 * heightM * heightM);
+
+  // BMR (Mifflin-St Jeor)
+  const bmr = Math.round(
+    10 * weight + 6.25 * height - 5 * age + (state.gender === "male" ? 5 : -161)
+  );
+
+  // Workout daily averaged burn bonus
+  const workoutBonus = state.lifestyle === "flexible" ? 210 : 120;
+  const tdee = Math.round(bmr * activity + workoutBonus);
+
+  const goalMeta = GOAL_META[state.goal] || GOAL_META.lose_fat;
+  const physique = getPhysiqueObj();
+
+  let calDelta = goalMeta.calDelta;
+  if (state.goal === "lose_fat" && weight > 85) {
+    calDelta = -500;
+  } else if (state.goal === "build_muscle" && state.lifestyle === "flexible") {
+    calDelta = 320;
+  }
+
+  const minFloor = state.gender === "male" ? 1500 : 1250;
+  const calibration = clamp(Number(state.calorieCalibration) || 0, -400, 400);
+  const targetCalories = Math.max(minFloor, Math.round((tdee + calDelta + calibration) / 10) * 10);
+  const actualDelta = targetCalories - tdee;
+
+  // Macros
+  const refWeight = state.goal === "lose_fat" ? Math.min(weight, targetWeight + 6) : weight;
+  const proteinG = Math.round(clamp(refWeight * physique.proteinPerKg, 75, 220));
+  const fatCalories = targetCalories * (state.goal === "lose_fat" ? 0.25 : 0.27);
+  const fatG = Math.round(fatCalories / 9);
+  const remainCal = Math.max(360, targetCalories - proteinG * 4 - fatG * 9);
+  const carbsG = Math.round(remainCal / 4);
+
+  // Water target (ml -> liters)
+  const waterLiters = Number(
+    clamp((weight * 35 + (state.lifestyle === "flexible" ? 500 : 300)) / 1000, 1.8, 4.2).toFixed(1)
+  );
+  const waterGlasses = Math.round((waterLiters * 1000) / 250);
+
+  // Schedule summary
+  const daysPerWeek = state.lifestyle === "busy" ? 4 : 5;
+  const durationLabel = state.lifestyle === "busy"
+    ? (state.level === "pro" ? "25–35 นาที" : "20–30 นาที")
+    : (state.level === "pro" ? "55–70 นาที" : "45–55 นาที");
+
+  // Timeline calculation
+  const deltaKg = Number((targetWeight - weight).toFixed(1));
+  let weeklyRate = 0;
+  let weeks = 12;
+  let paceText = "แผนปั้นหุ่นมาตรฐาน 12 สัปดาห์";
+
+  if (state.goal === "lose_fat" || deltaKg <= -1.5) {
+    const safeLossRate = Math.min(
+      weight * 0.0085,
+      state.lifestyle === "flexible" ? 0.65 : 0.5
+    );
+    weeklyRate = -Number(Math.max(0.35, safeLossRate).toFixed(2));
+    const lossNeeded = Math.abs(deltaKg) >= 1.5 ? Math.abs(deltaKg) : 4.5;
+    weeks = clamp(Math.round(lossNeeded / Math.abs(weeklyRate)), 4, 36);
+    paceText = `ลดปลอดภัย ~${Math.abs(weeklyRate).toFixed(2)} กก./สัปดาห์`;
+  } else if (state.goal === "build_muscle" || deltaKg >= 1.5) {
+    weeklyRate = state.lifestyle === "flexible" ? 0.32 : 0.22;
+    const gainNeeded = Math.abs(deltaKg) >= 1.5 ? Math.abs(deltaKg) : 3.5;
+    weeks = clamp(Math.round(gainNeeded / weeklyRate), 8, 36);
+    paceText = `เพิ่มกล้ามคลีน ~+${weeklyRate.toFixed(2)} กก./สัปดาห์`;
+  } else {
+    weeklyRate = -0.15;
+    weeks = 12;
+    paceText = "ลดไขมัน + สร้างกล้าม (Recomp)";
+  }
+
+  return {
+    age, height, weight, targetWeight,
+    bmi: Number(bmi.toFixed(1)),
+    bmiLabel, bmiColor, idealMin, idealMax,
+    bmr, tdee, targetCalories, actualDelta,
+    proteinG, carbsG, fatG,
+    waterLiters, waterGlasses,
+    daysPerWeek, durationLabel,
+    deltaKg, weeklyRate, weeks, paceText,
+    physique, goalMeta
+  };
+}
+
+/* ================= HOME EQUIPMENT HELPERS ================= */
+function getEffectiveHomeEquipment() {
+  const set = new Set(state.homeEquipment || []);
+  for (const item of state.customEquipment || []) {
+    if (item && item.mapsTo) set.add(item.mapsTo);
+  }
+  return set;
+}
+
+function getOwnedEquipmentSummary() {
+  const names = [];
+  for (const id of state.homeEquipment || []) {
+    const found = HOME_EQUIPMENT_LIST.find((e) => e.id === id);
+    if (found) names.push(found.label);
+  }
+  for (const c of state.customEquipment || []) {
+    if (c && c.name) names.push(c.name);
+  }
+  return names;
+}
+
+function resolveHomeSlots(slots, eqSet) {
+  const used = new Set();
+  const picked = [];
+  const choose = (candidates) => {
+    for (const id of candidates) {
+      if (EXERCISES[id] && !used.has(id)) {
+        used.add(id);
+        return EXERCISES[id];
+      }
+    }
+    return null;
+  };
+
+  for (const slot of slots) {
+    let list = [];
+    switch (slot) {
+      case "chest":
+        if (eqSet.has("bench") && eqSet.has("dumbbells")) list.push("home_bench_db_press");
+        if (eqSet.has("dumbbells")) list.push("home_db_chest_press");
+        if (eqSet.has("bands")) list.push("home_band_chest");
+        list.push("home_pushup");
+        break;
+      case "back":
+        if (eqSet.has("pullup_bar")) list.push("home_pullup");
+        if (eqSet.has("dumbbells")) list.push("home_row");
+        if (eqSet.has("bands")) list.push("home_band_row");
+        list.push("home_row", "home_superman");
+        break;
+      case "back2":
+        if (eqSet.has("bands")) list.push("home_band_row");
+        if (eqSet.has("dumbbells")) list.push("home_row");
+        list.push("home_superman", "home_row");
+        break;
+      case "squat":
+        if (eqSet.has("dumbbells") || eqSet.has("kettlebell")) list.push("home_db_goblet_squat");
+        list.push("home_squat");
+        break;
+      case "lunge":
+        if (eqSet.has("bench")) list.push("home_bulgarian_bench");
+        list.push("home_lunge", "home_squat");
+        break;
+      case "hinge":
+        if (eqSet.has("kettlebell")) list.push("home_kb_swing");
+        if (eqSet.has("dumbbells")) list.push("home_rdl");
+        if (eqSet.has("bands")) list.push("home_band_glute");
+        list.push("home_rdl", "home_glute_bridge");
+        break;
+      case "glute":
+        if (eqSet.has("bands")) list.push("home_band_glute");
+        if (eqSet.has("kettlebell")) list.push("home_kb_swing");
+        list.push("home_glute_bridge", "home_rdl");
+        break;
+      case "shoulder":
+        list.push("home_shoulder_press", "home_lateral_raise");
+        break;
+      case "lateral":
+        list.push("home_lateral_raise", "home_shoulder_press");
+        break;
+      case "arms":
+        if (eqSet.has("dumbbells")) list.push("home_db_bicep_tricep");
+        list.push("home_tricep_dip");
+        break;
+      case "core":
+        if (eqSet.has("pullup_bar")) list.push("home_hanging_leg_raise");
+        if (eqSet.has("ab_wheel")) list.push("home_ab_wheel");
+        list.push("home_plank", "home_bicycle_crunch");
+        break;
+      case "core2":
+        if (eqSet.has("ab_wheel")) list.push("home_ab_wheel");
+        if (eqSet.has("pullup_bar")) list.push("home_hanging_leg_raise");
+        list.push("home_bicycle_crunch", "home_plank");
+        break;
+      case "cardio":
+        if (eqSet.has("treadmill")) list.push("home_cardio_machine");
+        if (eqSet.has("kettlebell")) list.push("home_kb_swing");
+        if (eqSet.has("ab_wheel")) list.push("home_ab_wheel");
+        list.push("home_burpee", "home_mountain_climber");
+        break;
+      case "cardio2":
+        if (eqSet.has("treadmill")) list.push("home_cardio_machine");
+        list.push("home_mountain_climber", "home_burpee");
+        break;
+      case "recovery":
+        if (eqSet.has("treadmill")) list.push("home_cardio_machine");
+        list.push("home_superman");
+        break;
+      default:
+        if (EXERCISES[slot]) list.push(slot);
+    }
+    const found = choose(list);
+    if (found) picked.push(found);
+  }
+  return picked;
+}
+
+/* ================= DYNAMIC 7-DAY WORKOUT GENERATOR ================= */
+function generateWeeklyWorkouts() {
+  const isHome = state.location === "home";
+  const isBusy = state.lifestyle === "busy";
+  const isPro = state.level === "pro";
+  const isFemaleGlute = state.gender === "female" && (state.physique === "athletic" || state.physique === "muscular");
+  const isFatLoss = state.goal === "lose_fat" || state.physique === "lean";
+  const eqSet = getEffectiveHomeEquipment();
+  const unmappedCustom = (state.customEquipment || []).filter((c) => !c.mapsTo).map((c) => c.name);
+  const customNote = unmappedCustom.length
+    ? ` • เสริมได้: ใช้ ${unmappedCustom.join(", ")} เพิ่มช่วงวอร์มหรือคูลดาวน์ 10–15 นาที`
+    : "";
+
+  const dayNames = ["จันทร์", "อังคาร", "พุธ", "พฤหัสฯ", "ศุกร์", "เสาร์", "อาทิตย์"];
+
+  // Helper to get exercise list
+  const ex = (ids) => ids.map((id) => EXERCISES[id]).filter(Boolean);
+  const homeEx = (slots) => resolveHomeSlots(slots, eqSet);
+
+  if (isBusy) {
+    // BUSY SCHEDULE: 4 efficient days (Mon, Tue, Thu, Sat) + 3 active rest/recovery days (20-35 min)
+    if (isHome) {
+      return [
+        {
+          day: dayNames[0], shortFocus: "ช่วงบน + แกนกลาง", isRest: false,
+          title: "Upper Body & Core (ด่วน 25 นาที)",
+          duration: isPro ? "30 นาที" : "25 นาที",
+          estBurn: isPro ? "240–290 kcal" : "180–220 kcal",
+          warmup: `หมุนหัวไหล่ 30 วิ + แกว่งแขนเปิดอก 30 วิ + Arm Circles 1 นาที${customNote}`,
+          exercises: homeEx(["chest", "back", "shoulder", "core"])
+        },
+        {
+          day: dayNames[1], shortFocus: "ช่วงล่าง + ปั้นก้น", isRest: false,
+          title: isFemaleGlute ? "Glute & Lower Sculpt (ปั้นก้น-ขาเรียว)" : "Lower Body Strength (ขาแข็งแรงเผาผลาญสูง)",
+          duration: isPro ? "30 นาที" : "25 นาที",
+          estBurn: isPro ? "260–320 kcal" : "200–250 kcal",
+          warmup: `หมุนสะโพก 1 นาที + Bodyweight Squat เบาๆ 15 ครั้ง${customNote}`,
+          exercises: homeEx(["squat", "glute", "lunge", "hinge"])
+        },
+        {
+          day: dayNames[2], shortFocus: "พักฟื้น / เดินเบา", isRest: true,
+          title: "Active Recovery (วันพักฟื้นกล้ามเนื้อ)",
+          duration: "15–20 นาที",
+          estBurn: "100–140 kcal",
+          warmup: eqSet.has("treadmill")
+            ? "ใช้เครื่องคาร์ดิโอที่บ้านเดินเบาๆ/ปั่นช้าๆ โซน 2 ประมาณ 15–20 นาที ช่วยฟื้นฟูกล้ามเนื้อ"
+            : "เดินเร็วหลังเลิกงาน 6,000–8,000 ก้าว หรือยืดเหยียดคลายออฟฟิศซินโดรม 10 นาที",
+          exercises: homeEx(["recovery"])
+        },
+        {
+          day: dayNames[3], shortFocus: isFatLoss ? "HIIT เบิร์นไขมัน" : "ช่วงบน & แขน", isRest: false,
+          title: isFatLoss ? "Express Fat-Burn HIIT & Core (เบิร์นไว)" : "Upper Hypertrophy & Arms (ไหล่-แขน-หลัง)",
+          duration: isPro ? "28 นาที" : "22 นาที",
+          estBurn: isFatLoss ? "280–350 kcal" : "210–260 kcal",
+          warmup: `ย่ำเท้าอยู่กับที่ 1 นาที + Jumping Jacks เบาๆ 30 วิ${customNote}`,
+          exercises: isFatLoss
+            ? homeEx(["cardio", "cardio2", "squat", "core2"])
+            : homeEx(["chest", "lateral", "arms", "back"])
+        },
+        {
+          day: dayNames[4], shortFocus: "พักกล้ามเนื้อ", isRest: true,
+          title: "Rest Day (พักให้กล้ามเนื้อเติบโต)",
+          duration: "พักผ่อน",
+          estBurn: "เดินระหว่างวันตามปกติ",
+          warmup: "โฟกัสการนอนหลับ 7–8 ชม. และกินโปรตีนให้ถึงเป้าเท่าวันฝึก",
+          exercises: []
+        },
+        {
+          day: dayNames[5], shortFocus: "เต็มตัว Full Body", isRest: false,
+          title: "Weekend Full Body Circuit (ครบทุกส่วน)",
+          duration: isPro ? "35 นาที" : "30 นาที",
+          estBurn: "260–330 kcal",
+          warmup: `World's Greatest Stretch ข้างละ 5 ครั้ง + หมุนข้อต่อทั่วตัว 3 นาที${customNote}`,
+          exercises: homeEx(["squat", "chest", "back", "glute", "core"])
+        },
+        {
+          day: dayNames[6], shortFocus: "พัก & เตรียมสัปดาห์", isRest: true,
+          title: "Full Rest & Weekly Prep",
+          duration: "พักผ่อน",
+          estBurn: "ยืดเหยียด 10 นาที",
+          warmup: "ชั่งน้ำหนักตอนเช้าวันอาทิตย์หลังเข้าห้องน้ำ บันทึกในแท็บผลลัพธ์ และวางแผนอาหารสัปดาห์ถัดไป",
+          exercises: []
+        }
+      ];
+    } else {
+      // BUSY + GYM (4 efficient compound days, 35-40 mins)
+      return [
+        {
+          day: dayNames[0], shortFocus: "ช่วงบน (ดัน+ดึง)", isRest: false,
+          title: "Upper Body Express (อก-หลัง-ไหล่ ครบจบ)",
+          duration: isPro ? "40 นาที" : "35 นาที",
+          estBurn: "270–340 kcal",
+          warmup: "หมุนไหล่ด้วยยางยืด/ดัมเบลเบา 2 นาที + วอร์มเซ็ตแรก 50% น้ำหนักจริง",
+          exercises: ex(["gym_bench_press", "gym_lat_pulldown", "gym_cable_fly_shoulder", "gym_arms_superset"])
+        },
+        {
+          day: dayNames[1], shortFocus: "ช่วงล่าง + ก้น", isRest: false,
+          title: isFemaleGlute ? "Glute & Legs Sculpt (เน้นก้น-ขา)" : "Lower Body Compound (ขา-ก้น-ท้อง)",
+          duration: isPro ? "40 นาที" : "35 นาที",
+          estBurn: "300–380 kcal",
+          warmup: "เดินบนลู่วิ่ง 3 นาที + Dynamic Leg Swings ข้างละ 10 ครั้ง",
+          exercises: ex(["gym_squat_legpress", "gym_rdl_hipthrust", "gym_core_cable", "gym_incline_walk"])
+        },
+        {
+          day: dayNames[2], shortFocus: "พักฟื้น", isRest: true,
+          title: "Active Recovery (วันพักฟื้น)",
+          duration: "เดิน 7,000 ก้าว",
+          estBurn: "120–160 kcal",
+          warmup: "พักจากยิม ให้ระบบประสาทและกล้ามเนื้อฟื้นตัวเต็มที่",
+          exercises: []
+        },
+        {
+          day: dayNames[3], shortFocus: "ช่วงบน + เดินชัน", isRest: false,
+          title: "Upper Shape & Fat Burn (อกบน-หลังหนา-คาร์ดิโอ)",
+          duration: isPro ? "40 นาที" : "35 นาที",
+          estBurn: "290–360 kcal",
+          warmup: "แกว่งแขน + วอร์มเคเบิลน้ำหนักเบา 15 ครั้ง",
+          exercises: ex(["gym_incline_db_press", "gym_seated_row", "gym_cable_fly_shoulder", "gym_incline_walk"])
+        },
+        {
+          day: dayNames[4], shortFocus: "พักกล้ามเนื้อ", isRest: true,
+          title: "Rest Day (พักกล้ามเนื้อ)",
+          duration: "พักผ่อน",
+          estBurn: "คุมอาหารตามเป้า",
+          warmup: "ดื่มน้ำให้ครบเป้าและนอนหลับพักผ่อนให้เพียงพอ",
+          exercises: []
+        },
+        {
+          day: dayNames[5], shortFocus: "Full Body ยิม", isRest: false,
+          title: "Saturday Total Body & Core (จัดเต็มวันหยุด)",
+          duration: isPro ? "45 นาที" : "40 นาที",
+          estBurn: "340–420 kcal",
+          warmup: "เดินชันเบาๆ 4 นาที + ยืดสะโพกและหัวไหล่",
+          exercises: ex(["gym_squat_legpress", "gym_bench_press", "gym_lat_pulldown", "gym_rdl_hipthrust", "gym_core_cable"])
+        },
+        {
+          day: dayNames[6], shortFocus: "พักผ่อน", isRest: true,
+          title: "Sunday Recovery",
+          duration: "พักผ่อน",
+          estBurn: "ยืดเหยียดเบาๆ",
+          warmup: "เช็คอินน้ำหนักประจำสัปดาห์ เตรียมพร้อมลุยสัปดาห์ใหม่",
+          exercises: []
+        }
+      ];
+    }
+  } else {
+    // FLEXIBLE SCHEDULE: 5 dedicated split days (50-65 min) + 2 recovery days
+    if (isHome) {
+      return [
+        {
+          day: dayNames[0], shortFocus: "ดัน (อก-ไหล่-หลังแขน)", isRest: false,
+          title: "Push Day — อก ไหล่ หลังแขน (ที่บ้าน)",
+          duration: isPro ? "50 นาที" : "45 นาที",
+          estBurn: "310–380 kcal",
+          warmup: `หมุนไหล่ วิดพื้นช้าๆ กับผนัง 15 ครั้ง ยืดข้อมือ 3 นาที${customNote}`,
+          exercises: homeEx(["chest", "shoulder", "lateral", "arms", "core"])
+        },
+        {
+          day: dayNames[1], shortFocus: "ขา & ปั้นก้น", isRest: false,
+          title: "Lower Body & Glutes — ปั้นขา-ก้นเน้นๆ",
+          duration: isPro ? "55 นาที" : "45 นาที",
+          estBurn: "350–430 kcal",
+          warmup: `เดินย่ำอยู่กับที่ 2 นาที + สควอทช้าๆ 15 ครั้ง + เปิดสะโพก${customNote}`,
+          exercises: homeEx(["squat", "hinge", "lunge", "glute", "core2"])
+        },
+        {
+          day: dayNames[2], shortFocus: "ดึง (หลัง-ไหล่-แกนกลาง)", isRest: false,
+          title: "Pull & Posture — หลังกระชับแก้หลังค่อม",
+          duration: isPro ? "50 นาที" : "45 นาที",
+          estBurn: "290–350 kcal",
+          warmup: `ยืดสะบัก Cat-Cow 10 ครั้ง + หมุนหัวไหล่ไปด้านหลัง${customNote}`,
+          exercises: homeEx(["back", "back2", "lateral", "core", "cardio2"])
+        },
+        {
+          day: dayNames[3], shortFocus: "พักฟื้น & เดิน", isRest: true,
+          title: "Active Recovery (เดินชัน / โยคะยืดกล้ามเนื้อ)",
+          duration: "25–30 นาที",
+          estBurn: "150–200 kcal",
+          warmup: eqSet.has("treadmill")
+            ? "ใช้เครื่องคาร์ดิโอที่บ้านเดินชันหรือปั่นโซน 2 สบายๆ 25 นาที"
+            : "เดินเร็วรับแสงแดด 30 นาที หรือโฟมโรลเลอร์คลายกล้ามเนื้อขาและหลัง",
+          exercises: eqSet.has("treadmill") ? homeEx(["cardio"]) : []
+        },
+        {
+          day: dayNames[4], shortFocus: "HIIT & ซิกแพค", isRest: false,
+          title: "Conditioning & Abs — เบิร์นไขมัน + ปั้นหน้าท้อง",
+          duration: isPro ? "45 นาที" : "35 นาที",
+          estBurn: "360–450 kcal",
+          warmup: `Jumping Jacks 1 นาที + High Knees เบาๆ 1 นาที${customNote}`,
+          exercises: homeEx(["cardio", "cardio2", "squat", "core", "core2"])
+        },
+        {
+          day: dayNames[5], shortFocus: isFemaleGlute ? "ปั้นก้นรอบ 2" : "Full Body ปั้นทรง", isRest: false,
+          title: isFemaleGlute ? "Glute & Hourglass Finisher" : "Athletic Full Body Volume",
+          duration: isPro ? "55 นาที" : "45 นาที",
+          estBurn: "340–420 kcal",
+          warmup: `วอร์มอัพข้อต่อทั่วร่าง 5 นาที${customNote}`,
+          exercises: isFemaleGlute
+            ? homeEx(["glute", "lunge", "hinge", "lateral", "core2"])
+            : homeEx(["squat", "chest", "back", "shoulder", "arms"])
+        },
+        {
+          day: dayNames[6], shortFocus: "พักผ่อนเต็มที่", isRest: true,
+          title: "Complete Rest Day",
+          duration: "พักผ่อน",
+          estBurn: "ฟื้นฟู 100%",
+          warmup: "กล้ามเนื้อเติบโตตอนพักผ่อน! นอนให้ครบ 7–8 ชม. และอัปเดตน้ำหนักในแท็บผลลัพธ์",
+          exercises: []
+        }
+      ];
+    } else {
+      // FLEXIBLE + GYM: Classic 5-day Upper/Lower/PPL Hybrid (55-70 min)
+      return [
+        {
+          day: dayNames[0], shortFocus: "Push (อก-ไหล่-หลังแขน)", isRest: false,
+          title: "Push Day — ปั้นอก ไหล่กลม และหลังแขน",
+          duration: isPro ? "65 นาที" : "55 นาที",
+          estBurn: "360–440 kcal",
+          warmup: "ลู่วิ่งเบาๆ 5 นาที + หมุนข้อไหล่เคเบิลน้ำหนักเบา 2 เซ็ต",
+          exercises: ex(["gym_bench_press", "gym_incline_db_press", "gym_cable_fly_shoulder", "gym_arms_superset", "gym_core_cable"])
+        },
+        {
+          day: dayNames[1], shortFocus: "Pull (หลัง-แขนหน้า)", isRest: false,
+          title: "Pull Day — สร้างปีกหลัง V-Taper & แขนกระชับ",
+          duration: isPro ? "60 นาที" : "50 นาที",
+          estBurn: "340–420 kcal",
+          warmup: "Rowing Machine หรือเดินเบา 5 นาที + Face Pull น้ำหนักเบา 15 ครั้ง",
+          exercises: ex(["gym_lat_pulldown", "gym_seated_row", "gym_cable_fly_shoulder", "gym_arms_superset", "gym_incline_walk"])
+        },
+        {
+          day: dayNames[2], shortFocus: "Legs & Glutes", isRest: false,
+          title: "Leg & Glute Power — ปั้นก้นกลม ขาแข็งแรง",
+          duration: isPro ? "65 นาที" : "55 นาที",
+          estBurn: "420–520 kcal",
+          warmup: "ปั่นจักรยานเบา 5 นาที + ยืดสะโพกและข้อเท้า + วอร์มสควอทบาร์เปล่า",
+          exercises: ex(["gym_squat_legpress", "gym_rdl_hipthrust", "home_lunge", "gym_core_cable"])
+        },
+        {
+          day: dayNames[3], shortFocus: "พักฟื้น / Zone 2", isRest: true,
+          title: "Active Recovery & Mobility",
+          duration: "25–30 นาที",
+          estBurn: "180–230 kcal",
+          warmup: "เดินชันเบาๆ โซน 2 หรือพักอยู่บ้านยืดเหยียดคลายกล้ามเนื้อ",
+          exercises: isFatLoss ? ex(["gym_incline_walk"]) : []
+        },
+        {
+          day: dayNames[4], shortFocus: "Upper ปั้นทรง", isRest: false,
+          title: "Upper Hypertrophy — เก็บรายละเอียดอกบน-หลัง-ไหล่",
+          duration: isPro ? "60 นาที" : "50 นาที",
+          estBurn: "350–430 kcal",
+          warmup: "วอร์มไหล่ 3 นาที + วอร์มเซ็ตแรก 50%",
+          exercises: ex(["gym_incline_db_press", "gym_lat_pulldown", "gym_seated_row", "gym_cable_fly_shoulder", "gym_arms_superset"])
+        },
+        {
+          day: dayNames[5], shortFocus: isFemaleGlute ? "Glute Focus 2" : "Lower & คาร์ดิโอ", isRest: false,
+          title: isFemaleGlute ? "Glute & Core Focus + เดินชันเบิร์น" : "Lower Conditioning & Abs",
+          duration: isPro ? "60 นาที" : "50 นาที",
+          estBurn: "400–490 kcal",
+          warmup: "เดินวอร์ม 5 นาที + Glute Activation 15 ครั้ง",
+          exercises: ex(["gym_rdl_hipthrust", "gym_squat_legpress", "gym_core_cable", "gym_incline_walk"])
+        },
+        {
+          day: dayNames[6], shortFocus: "พักผ่อน", isRest: true,
+          title: "Sunday Full Recovery",
+          duration: "พักผ่อน",
+          estBurn: "ฟื้นฟูร่างกาย",
+          warmup: "พักเต็มที่ กินโปรตีนครบ และบันทึกความคืบหน้าประจำสัปดาห์",
+          exercises: []
+        }
+      ];
+    }
+  }
+}
+
+/* ================= RENDERING FUNCTIONS ================= */
+function renderAll() {
+  const plan = calculatePlan();
+  renderSummaryStrip(plan);
+  renderPhysiqueCards();
+  renderHomeEquipmentUI();
+  syncPlannerInputs();
+  renderBmiCard(plan);
+  renderBlueprintBanner(plan);
+  renderWorkoutTab(plan);
+  renderNutritionTab(plan);
+  renderTimelineTab(plan);
+  updateTopbarPill(plan);
+  saveState();
+}
+
+function toggleHomeEquipment(eqId) {
+  const arr = state.homeEquipment || [];
+  if (arr.includes(eqId)) {
+    state.homeEquipment = arr.filter((x) => x !== eqId);
+  } else {
+    state.homeEquipment = [...arr, eqId];
+  }
+  const found = HOME_EQUIPMENT_LIST.find((e) => e.id === eqId);
+  renderAll();
+  if (found) {
+    showToast(
+      state.homeEquipment.includes(eqId)
+        ? `เพิ่ม "${found.label}" แล้ว — ปรับท่าออกกำลังกายให้ทันที!`
+        : `นำ "${found.label}" ออกแล้ว`
+    );
+  }
+}
+
+function renderHomeEquipmentUI() {
+  const isHome = state.location === "home";
+  const eqArr = state.homeEquipment || [];
+  const customArr = state.customEquipment || [];
+
+  // 1. Compact selector on Tab 1 (Planner)
+  const hintEl = document.getElementById("plannerEqHint");
+  if (hintEl) {
+    hintEl.classList.toggle("hidden", !isHome);
+    if (isHome) {
+      hintEl.innerHTML = `
+        <div class="planner-eq-title">
+          <span>🧰 มีอุปกรณ์อะไรที่บ้านบ้าง? (เลือกได้หลายอย่าง หรือเว้นว่างเพื่อเล่นตัวเปล่า)</span>
+        </div>
+        <div class="equipment-chips" style="margin-bottom:0;">
+          ${HOME_EQUIPMENT_LIST.map((eq) => `
+            <button type="button" class="eq-chip eq-chip--sm ${eqArr.includes(eq.id) ? "active" : ""}" data-eq-toggle="${eq.id}">
+              <span>${eq.icon}</span><span>${eq.label}</span>
+            </button>
+          `).join("")}
+        </div>
+      `;
+      hintEl.querySelectorAll("[data-eq-toggle]").forEach((b) => {
+        b.addEventListener("click", () => toggleHomeEquipment(b.dataset.eqToggle));
+      });
+    }
+  }
+
+  // 2. Full panel on Tab 2 (Workout)
+  const panelEl = document.getElementById("homeEquipmentPanel");
+  if (panelEl) {
+    panelEl.classList.toggle("hidden", !isHome);
+    if (isHome) {
+      const chipsWrap = document.getElementById("homeEquipmentChips");
+      chipsWrap.innerHTML = HOME_EQUIPMENT_LIST.map((eq) => `
+        <button type="button" class="eq-chip ${eqArr.includes(eq.id) ? "active" : ""}" data-eq-toggle="${eq.id}">
+          <span>${eq.icon}</span>
+          <span>${eq.label}</span>
+          ${eqArr.includes(eq.id) ? "<span>✓</span>" : ""}
+        </button>
+      `).join("");
+
+      chipsWrap.querySelectorAll("[data-eq-toggle]").forEach((b) => {
+        b.addEventListener("click", () => toggleHomeEquipment(b.dataset.eqToggle));
+      });
+
+      const customWrap = document.getElementById("customEquipmentList");
+      customWrap.innerHTML = customArr.map((c, idx) => {
+        const mapped = HOME_EQUIPMENT_LIST.find((e) => e.id === c.mapsTo);
+        const mappedLabel = mapped ? ` → ใช้ชุดท่า ${mapped.label}` : " → แนะนำเสริมในวอร์ม/คาร์ดิโอ";
+        return `
+          <span class="custom-eq-tag">
+            <span>✨ ${escapeHtml(c.name)}</span>
+            <small style="opacity:0.75;font-weight:500;">${mappedLabel}</small>
+            <button type="button" class="custom-eq-remove" data-remove-custom-eq="${idx}" title="ลบ">✕</button>
+          </span>
+        `;
+      }).join("");
+
+      customWrap.querySelectorAll("[data-remove-custom-eq]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.dataset.removeCustomEq);
+          state.customEquipment.splice(idx, 1);
+          renderAll();
+          showToast("ลบอุปกรณ์ที่เพิ่มไว้แล้ว");
+        });
+      });
+    }
+  }
+}
+
+function updateTopbarPill(plan) {
+  const locText = state.location === "home" ? "ที่บ้าน" : "ที่ยิม";
+  const lvlText = state.level === "beginner" ? "มือใหม่" : "มืออาชีพ";
+  const el = document.getElementById("topbarSummaryText");
+  if (el) el.textContent = `${plan.physique.name.split(" ")[0]} • ${locText} • ${lvlText}`;
+}
+
+function renderSummaryStrip(plan) {
+  document.getElementById("kpiCalories").textContent = formatNum(plan.targetCalories);
+  const sign = plan.actualDelta >= 0 ? "+" : "";
+  const calAdj = Number(state.calorieCalibration) || 0;
+  const calAdjTxt = calAdj !== 0 ? ` • ปรับจูนจริง ${calAdj > 0 ? "+" : ""}${calAdj}` : "";
+  document.getElementById("kpiCalorieNote").textContent =
+    `BMR ${formatNum(plan.bmr)} • TDEE ${formatNum(plan.tdee)} (${sign}${plan.actualDelta} kcal${calAdjTxt})`;
+
+  document.getElementById("kpiProtein").textContent = formatNum(plan.proteinG);
+  document.getElementById("kpiMacrosSub").textContent =
+    `คาร์บ ${plan.carbsG}g • ไขมัน ${plan.fatG}g`;
+
+  document.getElementById("kpiSchedule").textContent = `${plan.daysPerWeek} วัน`;
+  document.getElementById("kpiDurationPerDay").textContent = `× ${plan.durationLabel}`;
+  const ownedNames = getOwnedEquipmentSummary();
+  const eqSummaryText = state.location === "home"
+    ? (ownedNames.length ? `ที่บ้าน (${ownedNames.slice(0, 2).join(", ")}${ownedNames.length > 2 ? ` +${ownedNames.length - 2}` : ""})` : "ที่บ้าน (Bodyweight)")
+    : "ที่ยิม";
+  document.getElementById("kpiPlaceLevel").textContent =
+    `${eqSummaryText} • ${state.level === "beginner" ? "ฉบับมือใหม่" : "ฉบับมืออาชีพ"}`;
+
+  document.getElementById("kpiWeeks").textContent = plan.weeks;
+  const deltaText = Math.abs(plan.deltaKg) < 0.5
+    ? "ปั้นหุ่นเฟิร์ม + ลดไขมันสะสม"
+    : `เป้าหมาย ${plan.deltaKg > 0 ? "+" : ""}${plan.deltaKg} กก. (${plan.goalMeta.short})`;
+  document.getElementById("kpiGoalDelta").textContent = deltaText;
+}
+
+function renderPhysiqueCards() {
+  const grid = document.getElementById("physiqueGrid");
+  const list = PHYSIQUES[state.gender] || PHYSIQUES.male;
+  grid.innerHTML = list.map((p) => {
+    const active = state.physique === p.id ? "active" : "";
+    return `
+      <button type="button" class="physique-card ${active}" data-physique="${p.id}">
+        <span class="physique-check">✓</span>
+        <div class="physique-svg-box">${p.svg}</div>
+        <div>
+          <div class="physique-title">${p.name}</div>
+          <div class="physique-sub">${p.desc}</div>
+        </div>
+        <div class="physique-tags">
+          ${p.tags.map((t) => `<span class="physique-tag">${t}</span>`).join("")}
+        </div>
+      </button>
+    `;
+  }).join("");
+
+  grid.querySelectorAll(".physique-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.physique;
+      state.physique = id;
+      const picked = list.find((item) => item.id === id);
+      if (picked && picked.defaultGoal) {
+        state.goal = picked.defaultGoal;
+      }
+      showToast(`เลือกหุ่นเป้าหมาย: ${picked.name}`);
+      renderAll();
+    });
+  });
+}
+
+function syncPlannerInputs() {
+  // Gender
+  document.querySelectorAll("#genderToggle .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.gender === state.gender);
+  });
+  // Goal
+  document.querySelectorAll("#goalChoices .choice-card").forEach((b) => {
+    b.classList.toggle("active", b.dataset.goal === state.goal);
+  });
+  // Lifestyle
+  document.querySelectorAll("#lifestyleChoices .choice-card").forEach((b) => {
+    b.classList.toggle("active", b.dataset.lifestyle === state.lifestyle);
+  });
+  // Location
+  document.querySelectorAll("#locationChoices .choice-card").forEach((b) => {
+    b.classList.toggle("active", b.dataset.location === state.location);
+  });
+  // Level
+  document.querySelectorAll("#levelChoices .choice-card").forEach((b) => {
+    b.classList.toggle("active", b.dataset.level === state.level);
+  });
+
+  // Numeric fields (only update if not actively focused)
+  setValIfNotFocused("inputAge", state.age);
+  setValIfNotFocused("inputHeight", state.height);
+  setValIfNotFocused("inputWeight", state.weight);
+  setValIfNotFocused("inputTargetWeight", state.targetWeight);
+  document.getElementById("inputActivity").value = String(state.activity);
+
+  // Sync quick switches in workout & nutrition tabs
+  document.querySelectorAll("#quickLocationSwitch .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.val === state.location);
+  });
+  document.querySelectorAll("#quickLevelSwitch .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.val === state.level);
+  });
+  document.querySelectorAll("#quickLifestyleSwitch .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.val === state.lifestyle);
+  });
+  document.querySelectorAll("#mealModeSwitch .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === state.mealMode);
+  });
+  document.querySelectorAll("#canteenStyleSwitch .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.style === (state.canteenStyle || "tray"));
+  });
+}
+
+function renderBmiCard(plan) {
+  document.getElementById("bmiValue").textContent = plan.bmi.toFixed(1);
+  const tag = document.getElementById("bmiLabel");
+  tag.textContent = plan.bmiLabel;
+  tag.style.color = plan.bmiColor;
+  tag.style.background = `${plan.bmiColor}18`;
+  document.getElementById("idealWeightRange").textContent = `${plan.idealMin} – ${plan.idealMax} กก.`;
+
+  // Piecewise linear mapping matching CSS zones: <18.5 (0-18%), 18.5-23 (18-46%), 23-25 (46-68%), 25+ (68-100%)
+  const b = plan.bmi;
+  let pct;
+  if (b < 18.5) {
+    pct = 3 + clamp((b - 14) / 4.5, 0, 1) * 15;
+  } else if (b < 23.0) {
+    pct = 18 + ((b - 18.5) / 4.5) * 28;
+  } else if (b < 25.0) {
+    pct = 46 + ((b - 23.0) / 2.0) * 22;
+  } else {
+    pct = 68 + clamp((b - 25.0) / 10.0, 0, 1) * 29;
+  }
+  document.getElementById("bmiMarker").style.left = `${pct.toFixed(1)}%`;
+}
+
+function formatPhysiqueLabel(name) {
+  return name.startsWith("หุ่น") ? name : `หุ่น${name}`;
+}
+
+function renderBlueprintBanner(plan) {
+  const lifeTxt = state.lifestyle === "busy" ? "คนทำงานเวลาน้อย" : "คนมีเวลาจัดเต็ม";
+  const locTxt = state.location === "home" ? "ที่บ้าน" : "ที่ยิม";
+  const lvlTxt = state.level === "beginner" ? "ฉบับมือใหม่" : "ฉบับมืออาชีพ";
+
+  document.getElementById("blueprintTitle").textContent =
+    `แผน${plan.goalMeta.name}สู่${formatPhysiqueLabel(plan.physique.name)} (${lifeTxt} • ${locTxt} • ${lvlTxt})`;
+  document.getElementById("blueprintDesc").textContent =
+    `ฝึก ${plan.daysPerWeek} วัน/สัปดาห์ ครั้งละ ${plan.durationLabel} | คุมพลังงาน ${formatNum(plan.targetCalories)} kcal/วัน (โปรตีน ${plan.proteinG}g) | คาดว่าจะเห็นผลชัดเจนตามเป้าหมายใน ~${plan.weeks} สัปดาห์`;
+}
+
+/* ================= WORKOUT TAB RENDER ================= */
+function renderWorkoutTab(plan) {
+  const days = generateWeeklyWorkouts();
+  if (state.selectedDayIdx < 0 || state.selectedDayIdx >= days.length) {
+    state.selectedDayIdx = 0;
+  }
+  const activeDay = days[state.selectedDayIdx];
+
+  // Day Strip
+  const strip = document.getElementById("workoutDayStrip");
+  strip.innerHTML = days.map((d, idx) => `
+    <button type="button" class="day-pill ${idx === state.selectedDayIdx ? "active" : ""} ${d.isRest ? "day-pill--rest" : ""}" data-day="${idx}">
+      <span class="day-pill-name">${d.day}</span>
+      <span class="day-pill-focus">${d.shortFocus}</span>
+      <span class="day-pill-tag">${d.isRest ? "พักฟื้น" : d.duration}</span>
+    </button>
+  `).join("");
+
+  strip.querySelectorAll(".day-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.selectedDayIdx = Number(btn.dataset.day);
+      renderWorkoutTab(calculatePlan());
+      saveState();
+    });
+  });
+
+  // Hero card for selected day
+  const lvlBadge = state.level === "beginner"
+    ? `<span class="badge badge--blue">🌱 ฉบับมือใหม่ (เน้นฟอร์มปลอดภัย)</span>`
+    : `<span class="badge badge--violet">🏆 ฉบับมืออาชีพ (ความเข้มข้นสูง)</span>`;
+  const locBadge = state.location === "home"
+    ? `<span class="badge badge--emerald">🏠 ที่บ้าน</span>`
+    : `<span class="badge badge--dark">🏋️ ที่ยิม</span>`;
+
+  document.getElementById("dayHeroCard").innerHTML = `
+    <div class="day-hero-top">
+      <div>
+        <span class="step-badge">วัน${activeDay.day}</span>
+        <h3>${activeDay.title}</h3>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        ${locBadge}
+        ${lvlBadge}
+      </div>
+    </div>
+    <div class="day-hero-meta">
+      <span class="meta-chip">⏱️ เวลาฝึก: <strong>${activeDay.duration}</strong></span>
+      <span class="meta-chip">🔥 เผาผลาญโดยประมาณ: <strong>${activeDay.estBurn}</strong></span>
+      <span class="meta-chip">📋 จำนวนท่า: <strong>${activeDay.exercises.length} ท่า</strong></span>
+    </div>
+    <div class="warmup-box">
+      <strong>🔥 วอร์มอัพ / คำแนะนำวันนี้:</strong> ${activeDay.warmup}
+    </div>
+  `;
+
+  // Exercise List
+  const listEl = document.getElementById("exerciseList");
+  const effectiveEq = getEffectiveHomeEquipment();
+  if (!activeDay.exercises.length) {
+    listEl.innerHTML = `
+      <div class="card" style="text-align:center; padding: 36px 24px;">
+        <div style="font-size:2.4rem; margin-bottom:8px;">🧘‍♂️</div>
+        <h3 style="margin-bottom:6px;">วันนี้เป็นวันพักฟื้นกล้ามเนื้อ (Rest Day)</h3>
+        <p class="muted" style="max-width:480px; margin:0 auto;">
+          กล้ามเนื้อซ่อมแซมและเติบโตในช่วงที่คุณพักผ่อนและนอนหลับ แนะนำให้เดินเบาๆ 6,000–8,000 ก้าว ยืดเหยียด 10 นาที และยังคงกินโปรตีนให้ถึงเป้า <strong>${plan.proteinG} กรัม</strong>
+        </p>
+      </div>
+    `;
+  } else {
+    listEl.innerHTML = activeDay.exercises.map((ex, i) => {
+      const cfg = state.level === "beginner" ? ex.beginner : ex.pro;
+      const checkKey = `${state.selectedDayIdx}_${ex.id}`;
+      const isDone = Boolean(state.checkedExercises[checkKey]);
+      const noteClass = state.level === "beginner" ? "ex-beginner-note" : "ex-pro-note";
+      const restLabel = cfg.restSec > 0 ? `พัก ${cfg.restSec} วิ` : "ทำต่อเนื่อง";
+      const matchedGear = state.location === "home" && ex.eqTag && effectiveEq.has(ex.eqTag);
+
+      return `
+        <article class="exercise-card ${isDone ? "done" : ""}">
+          <button type="button" class="ex-check" data-check="${checkKey}" title="ติ๊กถูกเมื่อเล่นครบ">✓</button>
+          <div>
+            <div class="ex-title-row">
+              <span class="badge badge--emerald">ท่าที่ ${i + 1}</span>
+              ${matchedGear ? `<span class="badge badge--violet">✨ ใช้อุปกรณ์ของคุณ</span>` : ""}
+              <span class="ex-name">${ex.nameTh}</span>
+              <span class="ex-en">${ex.nameEn}</span>
+            </div>
+            <div class="ex-specs">
+              <span class="spec-pill spec-pill--sets">${cfg.sets} เซ็ต × ${cfg.reps}</span>
+              <span class="spec-pill">⏱️ ${restLabel}</span>
+              <span class="spec-pill">🎯 ${ex.muscle}</span>
+              <span class="spec-pill">🧰 ${ex.equipment}</span>
+            </div>
+            <p class="ex-cue"><strong>โฟกัส:</strong> ${ex.steps[0]} • <strong>การหายใจ:</strong> ${ex.breathing}</p>
+            <div class="${noteClass}">${cfg.note}</div>
+          </div>
+          <div class="ex-actions">
+            <button type="button" class="btn btn-outline btn-sm" data-modal-ex="${ex.id}">ดูวิธีเล่นละเอียด</button>
+            ${cfg.restSec > 0 ? `<button type="button" class="btn btn-sm" style="background:var(--surface-soft);border:1px solid var(--border);" data-start-rest="${cfg.restSec}">⏱️ พัก ${cfg.restSec} วิ</button>` : ""}
+          </div>
+        </article>
+      `;
+    }).join("");
+
+    // Bind checkboxes
+    listEl.querySelectorAll("[data-check]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.check;
+        state.checkedExercises[key] = !state.checkedExercises[key];
+        renderWorkoutTab(calculatePlan());
+        saveState();
+      });
+    });
+
+    // Bind detail modal
+    listEl.querySelectorAll("[data-modal-ex]").forEach((btn) => {
+      btn.addEventListener("click", () => openExerciseModal(btn.dataset.modalEx));
+    });
+
+    // Bind quick rest timer trigger
+    listEl.querySelectorAll("[data-start-rest]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sec = Number(btn.dataset.startRest);
+        setTimerSeconds(sec);
+        startTimer();
+        showToast(`เริ่มจับเวลาพัก ${sec} วินาที`);
+      });
+    });
+  }
+
+  // Progress bar update
+  const totalEx = activeDay.exercises.length;
+  const doneEx = activeDay.exercises.filter((ex) => state.checkedExercises[`${state.selectedDayIdx}_${ex.id}`]).length;
+  const pct = totalEx > 0 ? Math.round((doneEx / totalEx) * 100) : 100;
+  document.getElementById("todayProgressFill").style.width = `${pct}%`;
+  document.getElementById("todayProgressText").textContent = totalEx > 0 ? `${doneEx} / ${totalEx} ท่า` : "วันพักฟื้น";
+  document.getElementById("todayProgressHint").textContent =
+    totalEx > 0 && doneEx === totalEx
+      ? "🎉 เยี่ยมมาก! คุณฝึกครบทุกท่าของวันนี้แล้ว อย่าลืมคูลดาวน์และกินโปรตีน"
+      : "ติ๊กถูกที่แต่ละท่าเมื่อเล่นครบเซ็ตเพื่อบันทึกความสำเร็จ";
+
+  // Coaching guide card (Beginner vs Pro)
+  const guideCard = document.getElementById("levelGuideCard");
+  if (state.level === "beginner") {
+    guideCard.innerHTML = `
+      <h3>🌱 คู่มือสำหรับมือใหม่</h3>
+      <p class="muted small">หลัก 4 ข้อที่ทำให้เห็นผลไวและไม่เจ็บตัว</p>
+      <ul class="guide-list">
+        <li><strong>โฟกัสฟอร์มก่อนน้ำหนัก:</strong> ยกช้าๆ คุมจังหวะได้ ไม่เหวี่ยงตัว</li>
+        <li><strong>เลือกน้ำหนักพอดี:</strong> 2 ครั้งสุดท้ายของเซ็ตต้องรู้สึกตึงและท้าทายแต่ยังคุมท่าได้</li>
+        <li><strong>ปวดตึง (DOMS) ช่วง 2 สัปดาห์แรกเป็นเรื่องปกติ:</strong> ดื่มน้ำเยอะๆ และเดินเบาๆ จะหายไวขึ้น</li>
+        <li><strong>สม่ำเสมอชนะความหนัก:</strong> ฝึก 25 นาที 4 วันทุกสัปดาห์ ดีกว่าหักโหมวันเดียวแล้วเลิก</li>
+      </ul>
+    `;
+  } else {
+    guideCard.innerHTML = `
+      <h3>🏆 คู่มือฉบับมืออาชีพ (Pro)</h3>
+      <p class="muted small">เทคนิคทะลุจุดตันและกระตุ้น Hypertrophy สูงสุด</p>
+      <ul class="guide-list">
+        <li><strong>Progressive Overload:</strong> จดน้ำหนัก/จำนวนครั้ง พยายามเพิ่ม +2.5% หรือ +1 ครั้งทุก 1–2 สัปดาห์</li>
+        <li><strong>คุมความเข้มข้น RPE 8–9 (RIR 1–2):</strong> เหลือแรงสำรองไว้เพียง 1–2 ครั้งก่อนหมดแรงในเซ็ตหลัก</li>
+        <li><strong>Tempo 3-1-1:</strong> ผ่อนน้ำหนักลงช้า 3 วิ (Eccentric) ค้างจุดยืด 1 วิ ดันขึ้นกระชับ 1 วิ</li>
+        <li><strong>Deload ทุก 6–8 สัปดาห์:</strong> ลดปริมาณเซ็ตลง 40% เป็นเวลา 1 สัปดาห์เพื่อฟื้นฟูระบบประสาท</li>
+      </ul>
+    `;
+  }
+}
+
+function openExerciseModal(exId) {
+  const ex = EXERCISES[exId];
+  if (!ex) return;
+  const cfg = state.level === "beginner" ? ex.beginner : ex.pro;
+  const altCfg = state.level === "beginner" ? ex.pro : ex.beginner;
+  const altLabel = state.level === "beginner" ? "🏆 หากอัปเกรดเป็นฉบับมืออาชีพ" : "🌱 ตัวเลือกฉบับมือใหม่";
+
+  document.getElementById("modalBody").innerHTML = `
+    <span class="step-badge">${ex.location === "home" ? "🏠 ที่บ้าน" : "🏋️ ที่ยิม"} • ${ex.equipment}</span>
+    <h2 id="modalTitle" style="margin-bottom:4px;">${ex.nameTh}</h2>
+    <p class="muted" style="margin-bottom:14px;">${ex.nameEn} — กล้ามเนื้อเป้าหมาย: ${ex.muscle}</p>
+
+    <div class="ex-specs">
+      <span class="spec-pill spec-pill--sets">${cfg.sets} เซ็ต × ${cfg.reps}</span>
+      <span class="spec-pill">⏱️ พัก ${cfg.restSec} วินาที</span>
+      <span class="spec-pill">🌬️ ${ex.breathing}</span>
+    </div>
+
+    <h4 style="margin-top:14px;">ขั้นตอนการเล่นทีละสเต็ป</h4>
+    <ol class="modal-steps">
+      ${ex.steps.map((s) => `<li>${s}</li>`).join("")}
+    </ol>
+
+    <div class="modal-box modal-box--tip">
+      <strong>💡 เคล็ดลับสำหรับระดับของคุณ:</strong><br/>${cfg.note}
+    </div>
+    <div class="modal-box modal-box--warn">
+      <strong>⚠️ ข้อควรระวัง / จุดที่มักทำผิด:</strong><br/>${ex.mistakes}
+    </div>
+    <div class="modal-box" style="background:var(--surface-soft);border:1px solid var(--border);margin-top:10px;">
+      <strong>${altLabel}:</strong> ${altCfg.sets} เซ็ต × ${altCfg.reps} — ${altCfg.note}
+    </div>
+  `;
+
+  const modal = document.getElementById("exerciseModal");
+  modal.classList.add("open");
+  modal.setAttribute("aria-hidden", "false");
+}
+
+function closeExerciseModal() {
+  const modal = document.getElementById("exerciseModal");
+  modal.classList.remove("open");
+  modal.setAttribute("aria-hidden", "true");
+}
+
+/* ================= NUTRITION TAB RENDER ================= */
+function renderNutritionTab(plan) {
+  document.getElementById("nutriCalTarget").textContent = formatNum(plan.targetCalories);
+  document.getElementById("macroStrategyText").textContent = plan.goalMeta.strategy;
+
+  // Macro bars
+  const pCal = plan.proteinG * 4;
+  const cCal = plan.carbsG * 4;
+  const fCal = plan.fatG * 9;
+  const totalMacroCal = pCal + cCal + fCal;
+  const pPct = Math.round((pCal / totalMacroCal) * 100);
+  const cPct = Math.round((cCal / totalMacroCal) * 100);
+  const fPct = Math.max(1, 100 - pPct - cPct);
+
+  document.getElementById("macroBars").innerHTML = `
+    <div>
+      <div class="macro-row-head">
+        <strong>🥩 โปรตีน (Protein)</strong>
+        <span class="num"><strong>${plan.proteinG}g</strong> (${pPct}%)</span>
+      </div>
+      <div class="macro-track"><div class="macro-fill macro-fill--protein" style="width:${pPct}%"></div></div>
+    </div>
+    <div>
+      <div class="macro-row-head">
+        <strong>🍚 คาร์โบไฮเดรต (Carbs)</strong>
+        <span class="num"><strong>${plan.carbsG}g</strong> (${cPct}%)</span>
+      </div>
+      <div class="macro-track"><div class="macro-fill macro-fill--carbs" style="width:${cPct}%"></div></div>
+    </div>
+    <div>
+      <div class="macro-row-head">
+        <strong>🥑 ไขมันดี (Healthy Fat)</strong>
+        <span class="num"><strong>${plan.fatG}g</strong> (${fPct}%)</span>
+      </div>
+      <div class="macro-track"><div class="macro-fill macro-fill--fat" style="width:${fPct}%"></div></div>
+    </div>
+  `;
+
+  // Water tracker
+  document.getElementById("waterTargetLiters").textContent = `${plan.waterLiters} ลิตร`;
+  const totalGlasses = clamp(plan.waterGlasses, 8, 15);
+  if (state.waterCount > totalGlasses) state.waterCount = totalGlasses;
+
+  const waterWrap = document.getElementById("waterGlasses");
+  waterWrap.innerHTML = Array.from({ length: totalGlasses }, (_, i) => {
+    const filled = i < state.waterCount;
+    return `
+      <button type="button" class="water-glass-btn ${filled ? "filled" : ""}" data-glass="${i + 1}" title="แก้วที่ ${i + 1}">
+        <span>${filled ? "💧" : "🥛"}</span>
+        <small>${(i + 1) * 250}ml</small>
+      </button>
+    `;
+  }).join("");
+
+  waterWrap.querySelectorAll(".water-glass-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.glass);
+      state.waterCount = state.waterCount === idx ? idx - 1 : idx;
+      renderNutritionTab(calculatePlan());
+      saveState();
+    });
+  });
+
+  const drunkLiters = ((state.waterCount * 250) / 1000).toFixed(2);
+  document.getElementById("waterStatusText").textContent =
+    `ดื่มแล้ว ${state.waterCount} / ${totalGlasses} แก้ว (${drunkLiters} ลิตร)`;
+
+  // Select 4 daily meals from active mode and scale smoothly to user's calorie target
+  const modePool = MEALS_DB[state.mealMode] || MEALS_DB.busy;
+  const slots = [
+    { key: "breakfast", label: "มื้อเช้า (07:30 – 09:00)", icon: "🌅" },
+    { key: "lunch", label: "มื้อกลางวัน (12:00 – 13:30)", icon: "☀️" },
+    { key: "snack", label: "ของว่าง / ก่อน-หลังฝึก (15:30 – 17:00)", icon: "⚡" },
+    { key: "dinner", label: "มื้อเย็น (18:30 – 20:00)", icon: "🌙" }
+  ];
+
+  const pickedBase = slots.map((s) => {
+    const custom = state.customMeals && state.customMeals[s.key];
+    if (custom) {
+      return { ...s, meal: custom, isCustom: true };
+    }
+    const list = modePool[s.key];
+    const idx = (state.mealIndices[s.key] || 0) % list.length;
+    return { ...s, meal: list[idx], isCustom: false };
+  });
+
+  const nonCustomSum = pickedBase
+    .filter((i) => !i.isCustom)
+    .reduce((acc, item) => acc + item.meal.kcal, 0);
+  const customSum = pickedBase
+    .filter((i) => i.isCustom)
+    .reduce((acc, item) => acc + item.meal.kcal, 0);
+  const remainingTarget = Math.max(400, plan.targetCalories - customSum);
+
+  // Portion scale factor only for generated meals so custom canteen meals keep their realistic calories
+  const scale = nonCustomSum > 0
+    ? clamp(remainingTarget / nonCustomSum, 0.8, 1.45)
+    : 1;
+  let portionBadge = "สัดส่วนมาตรฐาน 1 ที่";
+  if (scale >= 1.15) portionBadge = `เพิ่มข้าว/โปรตีน +${Math.round((scale - 1) * 100)}% ตามเป้า`;
+  else if (scale <= 0.9) portionBadge = `ลดข้าวลงเล็กน้อย ${Math.round((1 - scale) * 100)}% ตามเป้า`;
+
+  let sumKcal = 0, sumP = 0, sumC = 0, sumF = 0;
+
+  const mealsGrid = document.getElementById("mealsGrid");
+  mealsGrid.innerHTML = pickedBase.map((item) => {
+    const mult = item.isCustom ? 1 : scale;
+    const kcal = Math.round((item.meal.kcal * mult) / 5) * 5;
+    const p = Math.round(item.meal.p * mult);
+    const c = Math.round(item.meal.c * mult);
+    const f = Math.round(item.meal.f * mult);
+    sumKcal += kcal; sumP += p; sumC += c; sumF += f;
+
+    return `
+      <div class="meal-card ${item.isCustom ? "meal-card--custom" : ""}">
+        <div class="meal-card-top">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="meal-slot">${item.icon} ${item.label}</span>
+            ${item.isCustom ? `<span class="badge badge--emerald">🍱 จากโรงอาหารวันนี้</span>` : ""}
+          </div>
+          <button type="button" class="btn btn-outline btn-sm" data-swap="${item.key}">
+            ${item.isCustom ? "↩️ กลับเมนูแนะนำ" : "🔄 สลับเมนู"}
+          </button>
+        </div>
+        <div class="meal-name">${escapeHtml(item.meal.name)}</div>
+        <p class="meal-desc">${escapeHtml(item.meal.desc)}</p>
+        <div class="meal-macros">
+          <div class="meal-macro-item"><strong>${kcal}</strong><span>kcal</span></div>
+          <div class="meal-macro-item"><strong class="text-emerald">${p}g</strong><span>โปรตีน</span></div>
+          <div class="meal-macro-item"><strong class="text-blue">${c}g</strong><span>คาร์บ</span></div>
+          <div class="meal-macro-item"><strong class="text-amber">${f}g</strong><span>ไขมัน</span></div>
+        </div>
+        <div class="meal-tip">💡 ${escapeHtml(item.meal.tip)}</div>
+      </div>
+    `;
+  }).join("");
+
+  mealsGrid.querySelectorAll("[data-swap]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const slot = btn.dataset.swap;
+      if (state.customMeals && state.customMeals[slot]) {
+        delete state.customMeals[slot];
+        showToast("กลับไปใช้เมนูแนะนำประจำวันแล้ว");
+      } else {
+        state.mealIndices[slot] = (state.mealIndices[slot] || 0) + 1;
+        showToast("สลับเมนูเรียบร้อยแล้ว");
+      }
+      renderNutritionTab(calculatePlan());
+      saveState();
+    });
+  });
+
+  // Sync and render canteen advisor
+  const canteenInputEl = document.getElementById("canteenInput");
+  if (canteenInputEl && document.activeElement !== canteenInputEl) {
+    canteenInputEl.value = state.canteenInput || "";
+  }
+  const canteenSlotEl = document.getElementById("canteenMealSlot");
+  if (canteenSlotEl) {
+    canteenSlotEl.value = state.canteenSlot || "lunch";
+  }
+  renderCanteenResults(plan);
+
+  document.getElementById("mealTotalCompare").innerHTML = `
+    <div>
+      <strong>รวมเมนู 4 มื้อวันนี้:</strong>
+      <span class="num">${formatNum(sumKcal)} kcal</span>
+      <span class="muted">(P ${sumP}g • C ${sumC}g • F ${sumF}g)</span>
+    </div>
+    <span class="badge badge--emerald">${portionBadge}</span>
+  `;
+
+  // Practical Eating Rules Card
+  const rules = state.mealMode === "busy"
+    ? [
+        {
+          title: "🍚 สูตรสั่งร้านตามสั่งไม่ให้อ้วน",
+          body: "เน้น 'ต้ม นึ่ง ย่าง ยำ ผัดน้ำ' เปลี่ยนหมูสับติดมันเป็นอกไก่/หมูสันใน/กุ้ง และขอไข่ต้มหรือไข่ดาวน้ำแทนไข่เจียว"
+        },
+        {
+          title: "🧋 จัดการเครื่องดื่มระหว่างทำงาน",
+          body: "เปลี่ยนชานม-กาแฟเย็นหวานปกติ (350–450 kcal) เป็นอเมริกาโน่ไม่หวาน ชาเขียว 0 แคล หรือลาเต้หวาน 0% ช่วยลดน้ำหนักได้เดือนละ 1–2 กก. ทันที"
+        },
+        {
+          title: "🍗 กฎ 1 ฝ่ามือโปรตีนทุกมื้อ",
+          body: "คนทำงานมักกินแป้งเกินแต่โปรตีนไม่พอ ให้พกอกไก่นุ่ม ไข่ต้ม หรือเวย์ติดโต๊ะทำงานไว้เติมช่วงบ่าย"
+        }
+      ]
+    : [
+        {
+          title: "📦 สูตร Meal Prep วันอาทิตย์",
+          body: "หมักอกไก่/ปลา 1–1.5 กก. ล่วงหน้า อบหรือย่างใส่กล่องแบ่ง 4 วัน คู่ข้าวกล้องและผักลวก ช่วยคุมแคลอรี่แม่นยำ 95%"
+        },
+        {
+          title: "⏱️ จังหวะกินรอบการออกกำลังกาย",
+          body: "ก่อนฝึก 60–90 นาที กินคาร์บย่อยง่าย (กล้วย/มันหวาน/ข้าว) เพื่อให้มีแรงยกหนัก และหลังฝึกกินโปรตีน 25–40g"
+        },
+        {
+          title: "⚖️ กฎยืดหยุ่น 80 / 20",
+          body: "กินคลีนตามแผน 80% ของสัปดาห์ และเหลือ 20% (1–2 มื้อต่อสัปดาห์) ให้กินของที่ชอบกับเพื่อน/ครอบครัวได้อย่างไม่เครียด"
+        }
+      ];
+
+  document.getElementById("nutritionTipsCard").innerHTML = `
+    <h3>📌 คัมภีร์คุมอาหารที่ใช้ได้จริงทุกวัน (${state.mealMode === "busy" ? "ฉบับคนทำงาน" : "ฉบับสายทำกินเอง"})</h3>
+    <div class="tips-grid">
+      ${rules.map((r) => `
+        <div class="tip-item">
+          <strong>${r.title}</strong>
+          <p>${r.body}</p>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+/* ================= SMART CANTEEN / CAFETERIA ANALYZER ================= */
+function parseCanteenMenuText(rawText) {
+  if (!rawText || !rawText.trim()) return [];
+  const trimmed = rawText.trim();
+  const hasExplicitDelim = /[\n,;،、|•]/.test(trimmed);
+
+  let rawParts;
+  if (hasExplicitDelim) {
+    rawParts = trimmed.split(/[\n,;،、|•]+/);
+  } else {
+    // Support space-separated Thai menus e.g. "ลาบหมู ต้มจืด ผัดกะเพราหน่อไม้ น้ำพริกปลาทู"
+    rawParts = trimmed.split(/\s+/);
+  }
+
+  const items = rawParts
+    .map((s) => s.replace(/^\s*[\d]+[.)\-]\s*/, "").replace(/^\s*[-*]\s*/, "").trim())
+    .filter((s) => s.length >= 2);
+  // Deduplicate preserving order
+  return [...new Set(items)].slice(0, 14);
+}
+
+function estimateThaiDish(rawName, style) {
+  const text = rawName.toLowerCase();
+  const isTrayMode = style === "tray";
+
+  // 1. Find longest keyword match in CANTEEN_DISH_KB
+  let matched = null;
+  let bestKeyLen = 0;
+  for (const entry of CANTEEN_DISH_KB) {
+    for (const k of entry.keys) {
+      if (text.includes(k.toLowerCase()) && k.length > bestKeyLen) {
+        matched = entry;
+        bestKeyLen = k.length;
+      }
+    }
+  }
+
+  const includesRiceWord = /(ข้าว|ก๋วยเตี๋ยว|บะหมี่|สุกี้|ผัดไทย|ผัดซีอิ๊ว|ราดหน้า|ขนมจีน|โจ๊ก|แซนด์วิช|สลัด|โยเกิร์ต|อเมริกาโน่|กาแฟ|ชา|น้ำหวาน)/.test(text);
+
+  let kcal = matched ? matched.kcal : (isTrayMode && !includesRiceWord ? 240 : 450);
+  let p = matched ? matched.p : (isTrayMode && !includesRiceWord ? 16 : 22);
+  let c = matched ? matched.c : (isTrayMode && !includesRiceWord ? 14 : 50);
+  let f = matched ? matched.f : (isTrayMode && !includesRiceWord ? 13 : 16);
+
+  // If matched entry is a tray dish (portion without rice), add rice in 'ordered' single-plate mode or if user explicitly wrote "ข้าว..."
+  if (matched && matched.trayDish && (!isTrayMode || text.startsWith("ข้าว"))) {
+    kcal += 200;
+    p += 4;
+    c += 44;
+  }
+
+  let hack = matched
+    ? matched.hack
+    : "เน้นเลือกเนื้อสัตว์ไม่ติดมัน สั่งผัดน้ำมันน้อย ลดข้าวลงครึ่งทัพพีหากกำลังลดไขมัน และเพิ่มผักสด/ไข่ต้ม";
+  let trayHack = matched && matched.trayHack
+    ? matched.trayHack
+    : "ชี้ขอตักเฉพาะเนื้อและผักจากส่วนบนของถาด ไม่ราดน้ำผัด/น้ำแกงก้นถาดลงข้าว คุมข้าว 1–1.5 ทัพพี และเสริมไข่ต้ม 1 ฟองได้ถ้าโปรตีนน้อย";
+  let matchedCategory = matched
+    ? matched.label
+    : (isTrayMode ? "กับข้าวถาดทั่วไป (ประเมินจากวัตถุดิบและวิธีปรุง)" : "เมนูทั่วไป (ประเมินจากวัตถุดิบและวิธีปรุง)");
+
+  const notes = [];
+
+  // 2. Ingredient & cooking-method modifiers
+  const hasLeanProtein = /(อกไก่|สันใน|เนื้อปลา|ปลากะพง|ปลาทู|แซลมอน|ทูน่า|กุ้ง|ทะเล|ไข่ขาว|เต้าหู้)/.test(text);
+  const hasHealthyCook = /(ต้ม|นึ่ง|ย่าง|ลวก|อบ|ยำ|ลาบ|น้ำใส|แกงจืด|ต้มจืด|ผัดน้ำ|คลีน|ไม่ทอด|ไม่หนัง|ไม่หวาน|หวานน้อย|ไร้มัน)/.test(text);
+  const hasHeavyFat = /(หมูกรอบ|สามชั้น|ขาหมู|ชุบแป้ง|ทอดกรอบ|ไก่ทอด|หมูทอด|เบคอน|ชีส|ครีม|มายองเนส|กะทิ|ไข่มุก|วิปครีม)/.test(text);
+  const hasFried = /(ทอด|เจียว|ผัดน้ำมัน)/.test(text);
+  const hasFriedEgg = /ไข่ดาว/.test(text);
+  const hasBoiledEgg = /(ไข่ต้ม|ไข่ลวก|ไข่ตุ๋น)/.test(text);
+  const hasExtraMeat = /(พิเศษ|เพิ่มเนื้อ|เพิ่มไก่|เพิ่มหมู)/.test(text);
+
+  if (hasLeanProtein) {
+    p += matched ? 4 : 9;
+    f = Math.max(3, f - (matched ? 2 : 4));
+    notes.push("โปรตีนลีนคุณภาพดี");
+  }
+  if (hasHealthyCook && !hasHeavyFat) {
+    if (!matched) {
+      kcal -= isTrayMode ? 55 : 85;
+      f = Math.max(3, f - 6);
+    }
+    notes.push("วิธีปรุงไขมันต่ำ");
+  }
+  if (hasHeavyFat) {
+    if (!matched) {
+      kcal += isTrayMode ? 140 : 180;
+      f += 14;
+    }
+    notes.push("ไขมันอิ่มตัว/พลังงานสูง");
+  } else if (hasFried && !matched) {
+    kcal += isTrayMode ? 90 : 110;
+    f += 9;
+    notes.push("มีน้ำมันจากการทอด");
+  }
+
+  if (hasFriedEgg && !text.includes("ไข่ดาวน้ำ") && (!matched || !matched.keys.includes("ไข่ดาว"))) {
+    kcal += 130;
+    p += 6;
+    f += 10;
+    notes.push("+ไข่ดาวทอด (~130 kcal)");
+  }
+  if (hasBoiledEgg && (!matched || !matched.keys.includes("ไข่ต้ม"))) {
+    kcal += 75;
+    p += 6;
+    f += 5;
+    notes.push("+ไข่ต้ม/ลวก โปรตีนดี");
+  }
+  if (hasExtraMeat) {
+    kcal += 90;
+    p += 14;
+    f += 3;
+    notes.push("เพิ่มปริมาณโปรตีน");
+  }
+
+  kcal = Math.max(15, Math.round(kcal / 5) * 5);
+  p = Math.max(0, Math.round(p));
+  c = Math.max(0, Math.round(c));
+  f = Math.max(0, Math.round(f));
+
+  return {
+    name: rawName,
+    category: matchedCategory,
+    kcal, p, c, f,
+    hack,
+    trayHack,
+    isTrayPortion: isTrayMode && (!matched || matched.trayDish) && !includesRiceWord,
+    notes,
+    isHeavyFat: hasHeavyFat || f >= (isTrayMode ? 22 : 25)
+  };
+}
+
+function scoreDishForPlan(dish, plan, slot, style) {
+  const isTrayMode = style === "tray";
+  const slotRatios = { breakfast: 0.24, lunch: 0.32, snack: 0.14, dinner: 0.28 };
+  const fullMealBudget = Math.round(plan.targetCalories * (slotRatios[slot] || 0.3));
+  const budgetProtein = Math.round(plan.proteinG * (slotRatios[slot] || 0.3));
+
+  // For individual tray dish (1 of 2 side dishes on rice), compare against ~1/2 of the non-rice budget
+  const dishBudget = dish.isTrayPortion
+    ? Math.max(150, Math.round((fullMealBudget - 180) / 2))
+    : fullMealBudget;
+
+  let score = 62;
+  const reasons = [];
+
+  const pDensity = dish.kcal > 0 ? (dish.p / dish.kcal) * 100 : 0;
+
+  if (dish.kcal <= 35 && dish.p === 0) {
+    score = slot === "snack" ? 90 : 72;
+    reasons.push("0 แคลอรี่ ไม่ทำให้อ้วน เหมาะดื่มคู่กับมื้อหลัก");
+  } else {
+    // 1. Protein density evaluation
+    if (pDensity >= 7.5 || dish.p >= (dish.isTrayPortion ? 16 : budgetProtein)) {
+      score += 22;
+      reasons.push(`โปรตีนเด่น (${dish.p}g) ช่วยอิ่มนานและรักษากล้ามเนื้อ`);
+    } else if (pDensity >= 5.0) {
+      score += 10;
+      reasons.push(`โปรตีนระดับปานกลาง (${dish.p}g)`);
+    } else {
+      score -= 14;
+      reasons.push(`โปรตีนค่อนข้างน้อย (${dish.p}g) ควรจับคู่กับข้าวโปรตีนสูง/ไข่ต้ม`);
+    }
+
+    // 2. Calorie fit
+    const diff = dish.kcal - dishBudget;
+    if (state.goal === "lose_fat") {
+      if (dish.kcal <= dishBudget + 35) {
+        score += 16;
+        reasons.push(
+          dish.isTrayPortion
+            ? `แคลอรี่กำลังดี (${dish.kcal} kcal/กับข้าว 1 อย่าง)`
+            : `พลังงาน (${dish.kcal} kcal) อยู่ในงบมื้อนี้ (${fullMealBudget} kcal)`
+        );
+      } else if (diff <= 110) {
+        score -= 8;
+        reasons.push(`พลังงานค่อนข้างสูง (${dish.kcal} kcal) ควรตักไม่เอาน้ำผัด/ลดข้าว`);
+      } else {
+        score -= 26;
+        reasons.push(`พลังงานสูงมาก (${dish.kcal} kcal) เสี่ยงทำแคลอรี่เกินเป้า`);
+      }
+    } else if (state.goal === "build_muscle") {
+      if (dish.p >= (dish.isTrayPortion ? 16 : 26) && !dish.isHeavyFat) {
+        score += 18;
+        reasons.push("โปรตีนและพลังงานดี เหมาะสำหรับสายสร้างกล้ามเนื้อ");
+      } else if (dish.isHeavyFat) {
+        score -= 14;
+        reasons.push("แคลอรี่เยอะจากไขมันมากกว่าโปรตีน");
+      }
+    } else {
+      if (Math.abs(diff) <= 100) {
+        score += 14;
+        reasons.push(`แคลอรี่สมดุล (${dish.kcal} kcal)`);
+      } else if (diff > 130) {
+        score -= 18;
+        reasons.push(`แคลอรี่สูงกว่างบแนะนำ (+${diff} kcal)`);
+      }
+    }
+
+    // 3. Fat penalty / reward
+    if (dish.isHeavyFat) {
+      score -= 20;
+      reasons.push(`ไขมันสูง (${dish.f}g) จากการทอด/ติดมัน/กะทิ`);
+    } else if (dish.f <= (dish.isTrayPortion ? 9 : 12)) {
+      score += 10;
+      reasons.push("ไขมันต่ำ คลีนและย่อยง่าย");
+    }
+  }
+
+  score = clamp(Math.round(score), 15, 98);
+
+  let tier = "good";
+  let badge = "✅ เลือกทานได้";
+  if (score >= 82) {
+    tier = "best";
+    badge = "🥇 แนะนำที่สุด";
+  } else if (score >= 66) {
+    tier = "good";
+    badge = "✅ เลือกทานได้";
+  } else if (score >= 48) {
+    tier = "warn";
+    badge = "⚠️ พอทานได้ (ตักระวัง)";
+  } else {
+    tier = "avoid";
+    badge = "❌ ควรเลี่ยงวันนี้";
+  }
+
+  return {
+    ...dish,
+    score,
+    tier,
+    badge,
+    budgetKcal: fullMealBudget,
+    budgetProtein,
+    activeTip: isTrayMode ? dish.trayHack : dish.hack,
+    reasonText: reasons.slice(0, 2).join(" • ")
+  };
+}
+
+function renderCanteenResults(plan) {
+  const container = document.getElementById("canteenResults");
+  if (!container) return;
+
+  const rawText = state.canteenInput || "";
+  const slot = state.canteenSlot || "lunch";
+  const style = state.canteenStyle || "tray";
+  const isTray = style === "tray";
+  const slotNames = {
+    breakfast: "มื้อเช้า",
+    lunch: "มื้อกลางวัน",
+    snack: "ของว่าง / บ่าย",
+    dinner: "มื้อเย็น"
+  };
+
+  const items = parseCanteenMenuText(rawText);
+  if (!items.length) {
+    container.innerHTML = `
+      <div class="canteen-budget-bar">
+        <span>💡 พิมพ์เมนูที่มีวันนี้ (คั่นด้วยเว้นวรรคได้เลย เช่น <code>ลาบหมู ต้มจืด ผัดกะเพราหน่อไม้ น้ำพริกปลาทู</code>) หรือกดปุ่ม <strong>ตัวอย่าง</strong> ด้านบน ระบบจะคัดคู่เมนูที่ดีที่สุดให้ทันที</span>
+      </div>
+    `;
+    return;
+  }
+
+  const analyzed = items
+    .map((name) => scoreDishForPlan(estimateThaiDish(name, style), plan, slot, style))
+    .sort((a, b) => b.score - a.score);
+
+  const top = analyzed[0];
+  const avoidList = analyzed.filter((d) => d.tier === "avoid");
+
+  // In Tray mode with >= 2 tray dishes, recommend the Best 2-Dish Combo + Rice!
+  const trayDishes = analyzed.filter((d) => d.isTrayPortion);
+  const canSuggestCombo = isTray && trayDishes.length >= 2;
+  let comboObj = null;
+  if (canSuggestCombo) {
+    const d1 = trayDishes[0];
+    const d2 = trayDishes[1];
+    const riceLadles = state.goal === "build_muscle" ? 2 : (state.goal === "lose_fat" ? 1 : 1.5);
+    const riceKcal = Math.round(riceLadles * 130);
+    const riceP = Math.round(riceLadles * 2.5);
+    const riceC = Math.round(riceLadles * 28);
+    comboObj = {
+      name: `ข้าวสวย ${riceLadles} ทัพพี + ${d1.name} + ${d2.name}`,
+      d1, d2, riceLadles,
+      kcal: riceKcal + d1.kcal + d2.kcal,
+      p: riceP + d1.p + d2.p,
+      c: riceC + d1.c + d2.c,
+      f: d1.f + d2.f,
+      tip: `คุมปริมาณข้าว ${riceLadles} ทัพพี • ชี้ขอตักเฉพาะเนื้อและผักจากด้านบนถาด ไม่ราดน้ำผัด/น้ำแกงท่วมข้าว (ถ้าโปรตีนยังน้อยหยิบไข่ต้ม 1 ฟองเพิ่มได้เลย)`
+    };
+  }
+
+  const topBannerHtml = comboObj
+    ? `
+      <div class="canteen-top-pick">
+        <div style="flex:1;min-width:260px;">
+          <span class="eyebrow eyebrow--light">🍛 ชุด "ข้าวราดแกง 2 อย่าง" ที่แนะนำที่สุด (ปรับสูตรปรุงไม่ได้)</span>
+          <h3>${escapeHtml(comboObj.name)}</h3>
+          <p>
+            รวมประมาณ <strong class="num">${comboObj.kcal} kcal</strong>
+            (โปรตีน <strong class="num">${comboObj.p}g</strong> • คาร์บ <strong class="num">${comboObj.c}g</strong> • ไขมัน <strong class="num">${comboObj.f}g</strong>)
+          </p>
+          <p style="margin-top:6px;">
+            🍽️ <strong>วิธีจัดการกับข้าวถาดหน้างาน:</strong> ${escapeHtml(comboObj.tip)}
+          </p>
+          ${avoidList.length ? `<p style="margin-top:6px;color:#fca5a5;">⚠️ ถาดที่ควรเลี่ยงวันนี้: ${avoidList.map((a) => escapeHtml(a.name)).join(", ")}</p>` : ""}
+        </div>
+        <button type="button" class="btn btn-white" id="pickTrayComboBtn">✅ เลือกชุด 2 อย่างนี้ลง${slotNames[slot]}</button>
+      </div>
+    `
+    : `
+      <div class="canteen-top-pick">
+        <div style="flex:1;min-width:260px;">
+          <span class="eyebrow eyebrow--light">🥇 ตัวเลือกที่ดีที่สุดสำหรับคุณวันนี้</span>
+          <h3>${escapeHtml(top.name)} <span class="num" style="font-size:0.95rem;opacity:0.85;">(${top.score}/100 คะแนน)</span></h3>
+          <p>${escapeHtml(top.reasonText)} — <strong>${isTray ? "วิธีกิน:" : "วิธีสั่ง:"}</strong> ${escapeHtml(top.activeTip)}</p>
+          ${avoidList.length ? `<p style="margin-top:6px;color:#fca5a5;">⚠️ เมนูที่ควรเลี่ยงวันนี้: ${avoidList.map((a) => escapeHtml(a.name)).join(", ")}</p>` : ""}
+        </div>
+        <button type="button" class="btn btn-white" data-pick-canteen="0">✅ เลือกเมนูนี้ลง${slotNames[slot]}</button>
+      </div>
+    `;
+
+  const tipPrefix = isTray ? "🍽️ วิธีตัก & กิน (ปรับสูตรไม่ได้):" : "🗣️ ทริคสั่งแม่ค้า:";
+
+  container.innerHTML = `
+    <div class="canteen-budget-bar">
+      <div>
+        🎯 งบประมาณสำหรับ <strong>${slotNames[slot]}</strong>:
+        <strong class="num text-emerald">~${formatNum(top.budgetKcal)} kcal</strong>
+        (โปรตีน <strong class="num">~${top.budgetProtein}g</strong>)
+        ${isTray ? `<span class="muted"> • แสดงค่าพลังงานต่อ <strong>กับข้าว 1 ถาด</strong> (ยังไม่รวมข้าว)</span>` : ""}
+      </div>
+      <span class="badge badge--emerald">แยกวิเคราะห์แล้ว ${analyzed.length} เมนู</span>
+    </div>
+
+    ${topBannerHtml}
+
+    <div class="canteen-list">
+      ${analyzed.map((d, idx) => `
+        <div class="canteen-item ${idx < (canSuggestCombo ? 2 : 1) && d.score >= 70 ? "canteen-item--best" : ""} ${d.tier === "avoid" ? "canteen-item--avoid" : ""}">
+          <div class="canteen-item-top">
+            <div>
+              <div class="canteen-item-name">${idx + 1}. ${escapeHtml(d.name)}</div>
+              <span class="muted" style="font-size:0.74rem;">${escapeHtml(d.category)}</span>
+            </div>
+            <span class="canteen-score canteen-score--${d.tier}">${d.badge} • ${d.score}</span>
+          </div>
+          <div class="canteen-macros-line">
+            <span class="spec-pill num">${d.kcal} kcal${d.isTrayPortion ? "/อย่าง" : ""}</span>
+            <span class="spec-pill num text-emerald">โปรตีน ${d.p}g</span>
+            <span class="spec-pill num text-blue">คาร์บ ${d.c}g</span>
+            <span class="spec-pill num text-amber">ไขมัน ${d.f}g</span>
+          </div>
+          <p class="canteen-reason">${escapeHtml(d.reasonText)}</p>
+          <div class="canteen-hack">${tipPrefix} ${escapeHtml(d.activeTip)}</div>
+          <div class="canteen-item-foot">
+            <span class="muted" style="font-size:0.75rem;">${d.notes.slice(0, 2).join(" • ") || "ประเมินจากสูตรอาหารไทยมาตรฐาน"}</span>
+            <button type="button" class="btn btn-outline btn-sm" data-pick-canteen="${idx}">+ ใส่ลง${slotNames[slot]}</button>
+          </div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+
+  if (comboObj) {
+    const comboBtn = document.getElementById("pickTrayComboBtn");
+    if (comboBtn) {
+      comboBtn.addEventListener("click", () => {
+        state.customMeals = state.customMeals || {};
+        state.customMeals[slot] = {
+          name: comboObj.name,
+          desc: `ชุดข้าวราดแกง 2 อย่างที่คัดแล้วเหมาะกับเป้า${plan.goalMeta.short}`,
+          kcal: comboObj.kcal,
+          p: comboObj.p,
+          c: comboObj.c,
+          f: comboObj.f,
+          tip: comboObj.tip
+        };
+        renderNutritionTab(calculatePlan());
+        saveState();
+        showToast(`เพิ่มชุดข้าวราด 2 อย่างลงใน${slotNames[slot]}แล้ว!`);
+      });
+    }
+  }
+
+  container.querySelectorAll("[data-pick-canteen]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.pickCanteen);
+      const chosen = analyzed[idx];
+      if (!chosen) return;
+      state.customMeals = state.customMeals || {};
+      const addRice = chosen.isTrayPortion;
+      const riceKcal = addRice ? 195 : 0;
+      const riceP = addRice ? 4 : 0;
+      const riceC = addRice ? 42 : 0;
+
+      state.customMeals[slot] = {
+        name: addRice ? `ข้าวสวย 1.5 ทัพพี + ${chosen.name}` : chosen.name,
+        desc: `${chosen.category} — ${chosen.reasonText}`,
+        kcal: chosen.kcal + riceKcal,
+        p: chosen.p + riceP,
+        c: chosen.c + riceC,
+        f: chosen.f,
+        tip: `${tipPrefix} ${chosen.activeTip}`
+      };
+      renderNutritionTab(calculatePlan());
+      saveState();
+      showToast(`เพิ่ม "${chosen.name}" ลงใน${slotNames[slot]}แล้ว!`);
+    });
+  });
+}
+
+/* ================= TIMELINE & RESULTS TAB ================= */
+function renderTimelineTab(plan) {
+  const startW = plan.weight;
+  const endW = Math.abs(plan.deltaKg) >= 1
+    ? plan.targetWeight
+    : Number((startW + plan.weeklyRate * plan.weeks).toFixed(1));
+
+  document.getElementById("chartSubtitle").textContent =
+    `จาก ${startW.toFixed(1)} กก. → ประมาณ ${endW.toFixed(1)} กก. ภายใน ${plan.weeks} สัปดาห์ (~${Math.max(1, Math.round(plan.weeks / 4.3))} เดือน)`;
+  document.getElementById("paceBadge").textContent = plan.paceText;
+
+  renderProjectionChart(startW, endW, plan.weeks);
+  renderFormulaAndAdaptiveCoach(plan, startW, endW);
+
+  // Outcome summary card
+  const fatChangeText = state.goal === "build_muscle"
+    ? "มวลกล้ามเนื้อเพิ่มชัดเจน + รอบอก/ไหล่/ก้นขยายแน่นขึ้น"
+    : `รอบเอวลดลงประมาณ ${clamp(Math.round(Math.abs(startW - endW) * 1.1), 2, 12)}–${clamp(Math.round(Math.abs(startW - endW) * 1.4), 4, 15)} ซม.`;
+
+  document.getElementById("outcomeSummaryCard").innerHTML = `
+    <h3>🎯 สรุปผลลัพธ์ที่คาดว่าจะได้</h3>
+    <p class="muted small">เมื่อทำตามแผน ${plan.daysPerWeek} วัน/สัปดาห์ และคุมอาหารสม่ำเสมอ</p>
+    <div class="outcome-list">
+      <div class="outcome-row">
+        <span class="outcome-icon">⏳</span>
+        <div>
+          <strong>ระยะเวลารวมประมาณ ${plan.weeks} สัปดาห์</strong>
+          <span>เฉลี่ย ${Math.max(1, (plan.weeks / 4.3).toFixed(1))} เดือน (อัตราปลอดภัย ไม่โยโย่)</span>
+        </div>
+      </div>
+      <div class="outcome-row">
+        <span class="outcome-icon">📏</span>
+        <div>
+          <strong>สัดส่วนและรูปร่าง</strong>
+          <span>${fatChangeText} เข้าใกล้ทรงหุ่น "${plan.physique.name}"</span>
+        </div>
+      </div>
+      <div class="outcome-row">
+        <span class="outcome-icon">⚡</span>
+        <div>
+          <strong>พละกำลังและสุขภาพภายใน</strong>
+          <span>นอนหลับลึกขึ้น ไม่เหนื่อยง่าย ลดปวดหลัง/บ่า และอัตราเผาผลาญพื้นฐานดีขึ้น</span>
+        </div>
+      </div>
+      <div class="outcome-row">
+        <span class="outcome-icon">🛡️</span>
+        <div>
+          <strong>ความยั่งยืนระยะยาว</strong>
+          <span>ปรับให้เข้ากับชีวิต${state.lifestyle === "busy" ? "คนทำงานเวลาน้อย" : "คนมีเวลาจัดเต็ม"} จึงทำต่อได้จริงหลังจบโปรแกรม</span>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Phase Milestones
+  const w1 = Math.max(2, Math.round(plan.weeks * 0.2));
+  const w2 = Math.max(4, Math.round(plan.weeks * 0.45));
+  const w3 = Math.max(8, Math.round(plan.weeks * 0.75));
+  const w4 = plan.weeks;
+
+  const isBulk = state.goal === "build_muscle";
+  const milestones = [
+    {
+      phase: `สัปดาห์ที่ 1–${w1}`,
+      title: "ช่วงปรับตัว & ระบบประสาทตื่นตัว",
+      desc: "ร่างกายเริ่มคุ้นชินกับท่าฝึกและตารางกิน อาการบวมน้ำลดลง รู้สึกกระปรี้กระเปร่าและหลับดีขึ้นชัดเจน",
+      stat: isBulk ? "แรงยกเวทเพิ่ม +10–15%" : "ตัวเบาลง บวมน้ำลด 0.8–1.5 กก."
+    },
+    {
+      phase: `สัปดาห์ที่ ${w1 + 1}–${w2}`,
+      title: "เริ่มเห็นความเปลี่ยนแปลงในกระจก",
+      desc: "คนรอบข้างเริ่มทักว่าดูเฟิร์มขึ้น กางเกงหลวมลงหรือเสื้อเริ่มฟิตช่วงไหล่-อก พละกำลังตอนฝึกดีขึ้นมาก",
+      stat: isBulk ? "กล้ามเนื้อเริ่มแน่นขึ้น +1–1.5 กก." : `น้ำหนักลดลงราว ${(Math.abs(startW - endW) * 0.4).toFixed(1)} กก.`
+    },
+    {
+      phase: `สัปดาห์ที่ ${w2 + 1}–${w3}`,
+      title: "จุดเปลี่ยนรูปร่าง (Visible Transformation)",
+      desc: "ลายกล้ามเนื้อและเส้นเอวเริ่มชัดเจน ไขมันดื้อตามหน้าท้อง/ต้นแขนลดลงชัดเจน การคุมอาหารกลายเป็นนิสัย",
+      stat: isBulk ? "รูปทรงกล้ามเนื้อชัดขึ้นชัดเจน" : `น้ำหนักลดลงราว ${(Math.abs(startW - endW) * 0.75).toFixed(1)} กก.`
+    },
+    {
+      phase: `สัปดาห์ที่ ${w3 + 1}–${w4}`,
+      title: `บรรลุเป้าหมาย${formatPhysiqueLabel(plan.physique.name.split(" ")[0])}`,
+      desc: "สัดส่วนเข้าที่ สุขภาพและระบบเผาผลาญแข็งแรง พร้อมเข้าสู่โหมด Maintenance รักษาหุ่นสวยได้ตลอดไป",
+      stat: `เข้าใกล้เป้าหมาย ${endW.toFixed(1)} กก. สำเร็จ!`
+    }
+  ];
+
+  document.getElementById("milestonesGrid").innerHTML = milestones.map((m) => `
+    <div class="milestone-card">
+      <span class="milestone-phase">${m.phase}</span>
+      <h4>${m.title}</h4>
+      <p>${m.desc}</p>
+      <div class="milestone-stat">✨ ${m.stat}</div>
+    </div>
+  `).join("");
+
+  renderCheckinList();
+}
+
+function renderFormulaAndAdaptiveCoach(plan, startW, endW) {
+  // 1. Transparent formula explanation
+  const formulaEl = document.getElementById("formulaNote");
+  if (formulaEl) {
+    const absDelta = Math.abs(plan.actualDelta);
+    const weeklyKcal = absDelta * 7;
+    const theoryKgWk = (weeklyKcal / 7700).toFixed(2);
+    formulaEl.innerHTML = `
+      <strong>📐 ที่มาของตัวเลข ${plan.weeks} สัปดาห์ (ประมาณการทางทฤษฎี):</strong>
+      ไขมัน 1 กก. ≈ พลังงานสะสม <strong>7,700 kcal</strong> • แผนนี้แคลอรี่ต่างจาก TDEE วันละ <strong>${plan.actualDelta > 0 ? "+" : ""}${plan.actualDelta} kcal</strong> (≈ ${formatNum(weeklyKcal)} kcal/สัปดาห์ ≈ <strong>${theoryKgWk} กก./สัปดาห์</strong>)
+      <br/><span class="muted">⚠️ ร่างกายแต่ละคนเผาผลาญต่างจากสูตร ±10–15% จึงต้องบันทึกน้ำหนักจริงทุกสัปดาห์ด้านล่าง เพื่อให้ระบบตรวจผลจริงและปรับแคลอรี่ให้แม่นยำครับ</span>
+    `;
+  }
+
+  // 2. Adaptive Reality Check Coach
+  const coachEl = document.getElementById("adaptiveCoachCard");
+  if (!coachEl) return;
+
+  const sorted = [...(state.checkins || [])].sort((a, b) => a.date.localeCompare(b.date));
+  const calAdj = Number(state.calorieCalibration) || 0;
+
+  if (sorted.length < 2) {
+    coachEl.innerHTML = `
+      <div class="adaptive-grid">
+        <div>
+          <span class="step-badge">🔬 ADAPTIVE REALITY CHECK</span>
+          <h3 style="margin-bottom:6px;">โปรแกรมจะรู้ได้อย่างไรว่าคุณลดได้จริงไหม?</h3>
+          <p class="muted small">
+            ตัวเลข <strong>${plan.weeks} สัปดาห์</strong> เป็น "แผนตั้งต้นจากสมการพลังงาน" เท่านั้น — โปรแกรมจะรู้ผลจริงได้เมื่อคุณ<strong>บันทึกน้ำหนักอย่างน้อย 2 ครั้ง (ห่างกัน 1–2 สัปดาห์)</strong> จากนั้นระบบจะคำนวณอัตราการลดจริงของคุณ เทียบกับกราฟคาดการณ์ และแจ้งทันทีว่าต้องคงแผนเดิมหรือปรับแคลอรี่ครับ
+          </p>
+          <div class="adaptive-metrics">
+            <div class="adaptive-metric-box">
+              <span>จำนวนบันทึกตอนนี้</span>
+              <strong>${sorted.length} / 2 ครั้ง</strong>
+            </div>
+            <div class="adaptive-metric-box">
+              <span>วิธีชั่งที่แม่นยำ</span>
+              <strong>ตื่นนอน เช้าวันอาทิตย์</strong>
+            </div>
+            <div class="adaptive-metric-box">
+              <span>ตัวชี้วัดเสริม</span>
+              <strong>รอบเอว (ซม.)</strong>
+            </div>
+          </div>
+        </div>
+        <div class="adaptive-action-box">
+          <strong>💡 ทำไมต้องชั่งเทียบกับกราฟทุก 1–2 สัปดาห์?</strong>
+          <p class="muted small">
+            • ถ้าน้ำหนักจริง<strong>ลดตรงเส้นเขียว</strong> = แคลอรี่ ${formatNum(plan.targetCalories)} kcal แม่นแล้ว ทำต่อได้เลย<br/>
+            • ถ้าน้ำหนักจริง<strong>นิ่งเกิน 2 สัปดาห์</strong> = ระบบจะแนะนำลดแคลอรี่ -150 kcal หรือเพิ่มเดิน +2,500 ก้าวทันที<br/>
+            • ถ้าน้ำหนักนิ่งแต่<strong>รอบเอวลดลง</strong> = ไขมันลดจริงและกล้ามเนื้อกำลังเพิ่ม!
+          </p>
+          ${calAdj !== 0 ? `<button type="button" class="btn btn-outline btn-sm" id="resetCalibrationBtn">รีเซ็ตค่าปรับจูนแคลอรี่ (${calAdj > 0 ? "+" : ""}${calAdj} kcal)</button>` : ""}
+        </div>
+      </div>
+    `;
+  } else {
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    const msDiff = Math.max(1, new Date(last.date) - new Date(first.date));
+    const daysElapsed = Math.max(1, Math.round(msDiff / (1000 * 60 * 60 * 24)));
+    const weeksElapsed = Math.max(0.5, daysElapsed / 7);
+
+    const actualDelta = Number((last.weight - first.weight).toFixed(1));
+    const actualRate = Number((actualDelta / weeksElapsed).toFixed(2));
+    const plannedRate = plan.weeklyRate;
+    const progressRatio = Math.min(1, weeksElapsed / Math.max(1, plan.weeks));
+    const expectedAtNow = Number((first.weight + (endW - startW) * progressRatio).toFixed(1));
+    const gapFromPlan = Number((last.weight - expectedAtNow).toFixed(1));
+
+    // Check waist change if recorded
+    const withWaist = sorted.filter((c) => typeof c.waist === "number" && c.waist > 0);
+    const waistDelta = withWaist.length >= 2
+      ? Number((withWaist[withWaist.length - 1].waist - withWaist[0].waist).toFixed(1))
+      : null;
+
+    const isLosingGoal = state.goal === "lose_fat" || endW < startW;
+    let statusBadge = "badge--emerald";
+    let statusTitle = "✅ ผลจริงมาถูกทางตามแผน!";
+    let boxClass = "adaptive-action-box--ok";
+    let coachMsg = `น้ำหนักจริงของคุณเปลี่ยนแปลงเฉลี่ย ${actualRate > 0 ? "+" : ""}${actualRate} กก./สัปดาห์ สอดคล้องกับแผน (${plannedRate} กก./สัปดาห์) แสดงว่าเป้าหมาย ${formatNum(plan.targetCalories)} kcal แม่นยำกับร่างกายคุณแล้ว!`;
+    let suggestedAdj = 0;
+    let updatedWeeksText = `~${Math.max(1, Math.round(Math.abs(endW - last.weight) / Math.max(0.2, Math.abs(actualRate || plannedRate))))} สัปดาห์`;
+
+    if (isLosingGoal) {
+      if (actualRate > -0.2) {
+        statusBadge = "badge--amber";
+        boxClass = "adaptive-action-box--warn";
+        if (waistDelta !== null && waistDelta <= -1.0) {
+          statusTitle = "⚡ น้ำหนักชะลอ แต่รอบเอวลดลงจริง!";
+          coachMsg = `น้ำหนักลดช้ากว่ากราฟเล็กน้อย (${actualDelta} กก.) แต่รอบเอวลดลงแล้ว ${Math.abs(waistDelta)} ซม.! แสดงว่าไขมันกำลังลดพร้อมสร้างกล้ามเนื้อ แนะนำคงแผนเดิมอีก 1–2 สัปดาห์ก่อนปรับลดแคลอรี่`;
+          suggestedAdj = 0;
+        } else {
+          statusTitle = "⚠️ น้ำหนักจริงลดช้ากว่าแผน (ควรปรับจูน)";
+          coachMsg = `ผ่านไป ${weeksElapsed.toFixed(1)} สัปดาห์ น้ำหนักจริงเปลี่ยน ${actualDelta > 0 ? "+" : ""}${actualDelta} กก. (ช้ากว่าเส้นคาดการณ์ ${Math.abs(gapFromPlan).toFixed(1)} กก.) สาเหตุมักมาจาก TDEE จริงต่ำกว่าสูตรหรือแคลอรี่แฝง แนะนำปรับลดแคลอรี่ลง -150 kcal/วัน หรือเพิ่มเดินวันละ +2,500 ก้าว`;
+          suggestedAdj = -150;
+          updatedWeeksText = "ต้องปรับแคลอรี่ก่อนจึงจะถึงเป้าตามเวลา";
+        }
+      } else if (actualRate < -0.95) {
+        statusBadge = "badge--blue";
+        boxClass = "adaptive-action-box--warn";
+        statusTitle = "🚀 ลดไวกว่าแผน (ระวังเสียกล้ามเนื้อ)";
+        coachMsg = `คุณลดได้เร็วมาก (${actualRate} กก./สัปดาห์) อาจมีส่วนหนึ่งเป็นน้ำช่วงแรก หากยังลดเร็วเกิน 0.9 กก./สัปดาห์ต่อเนื่อง แนะนำเติมแคลอรี่ +150 kcal (เน้นโปรตีน/คาร์บ) เพื่อไม่ให้โหยและเสียกล้าม`;
+        suggestedAdj = 150;
+      }
+    } else if (state.goal === "build_muscle") {
+      if (actualRate < 0.1) {
+        statusBadge = "badge--amber";
+        boxClass = "adaptive-action-box--warn";
+        statusTitle = "⚠️ น้ำหนักยังไม่ขึ้นตามเป้าเพิ่มกล้าม";
+        coachMsg = `ผ่านไป ${weeksElapsed.toFixed(1)} สัปดาห์ น้ำหนักเปลี่ยน ${actualDelta > 0 ? "+" : ""}${actualDelta} กก. แสดงว่ากินยังไม่เกินการเผาผลาญจริง แนะนำเพิ่มแคลอรี่ +150 kcal/วัน (เช่น เพิ่มข้าว 1 ทัพพี หรือกล้วย+นม)`;
+        suggestedAdj = 150;
+      } else if (actualRate > 0.55) {
+        statusBadge = "badge--amber";
+        boxClass = "adaptive-action-box--warn";
+        statusTitle = "⚠️ ขึ้นเร็วกว่าแผน (เสี่ยงได้ไขมันแถม)";
+        coachMsg = `น้ำหนักขึ้นเฉลี่ย +${actualRate} กก./สัปดาห์ เร็วกว่าช่วงสร้างกล้ามคลีน (0.25–0.4 กก./สัปดาห์) แนะนำลดแคลอรี่ลงเล็กน้อย -150 kcal`;
+        suggestedAdj = -150;
+      }
+    }
+
+    coachEl.innerHTML = `
+      <div class="adaptive-grid">
+        <div>
+          <span class="badge ${statusBadge}" style="margin-bottom:8px;">${statusTitle}</span>
+          <h3 style="margin-bottom:6px;">ผลวิเคราะห์จากน้ำหนักจริงของคุณ (${daysElapsed} วันที่ผ่านมา)</h3>
+          <p class="small" style="color:var(--ink-2);">${coachMsg}</p>
+          <div class="adaptive-metrics">
+            <div class="adaptive-metric-box">
+              <span>เปลี่ยนแปลงจริง</span>
+              <strong class="${actualDelta <= 0 ? "text-emerald" : "text-amber"}">${actualDelta > 0 ? "+" : ""}${actualDelta} กก.</strong>
+            </div>
+            <div class="adaptive-metric-box">
+              <span>อัตราจริง / สัปดาห์</span>
+              <strong>${actualRate > 0 ? "+" : ""}${actualRate} กก./วิค</strong>
+            </div>
+            <div class="adaptive-metric-box">
+              <span>${waistDelta !== null ? "รอบเอวเปลี่ยน" : "เวลาที่เหลือ (จากผลจริง)"}</span>
+              <strong>${waistDelta !== null ? `${waistDelta > 0 ? "+" : ""}${waistDelta} ซม.` : updatedWeeksText}</strong>
+            </div>
+          </div>
+        </div>
+        <div class="adaptive-action-box ${boxClass}">
+          <strong>🔧 คำแนะนำการปรับแผนรอบถัดไป</strong>
+          <p class="small" style="color:var(--ink-2);">
+            ${suggestedAdj !== 0
+              ? `ปรับเป้าหมายแคลอรี่จาก <strong>${formatNum(plan.targetCalories)}</strong> → <strong>${formatNum(plan.targetCalories + suggestedAdj)} kcal/วัน</strong> เพื่อให้กราฟจริงกลับมาตรงเป้าหมาย`
+              : `คงเป้าหมาย <strong>${formatNum(plan.targetCalories)} kcal/วัน</strong> และบันทึกน้ำหนักทุกเช้าวันอาทิตย์ต่อไป`}
+          </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${suggestedAdj !== 0 ? `<button type="button" class="btn btn-primary btn-sm" id="applyCalibrationBtn" data-adj="${suggestedAdj}">🔧 ปรับแคลอรี่ ${suggestedAdj > 0 ? "+" : ""}${suggestedAdj} kcal อัตโนมัติ</button>` : ""}
+            ${calAdj !== 0 ? `<button type="button" class="btn btn-outline btn-sm" id="resetCalibrationBtn">รีเซ็ตค่าปรับจูน (${calAdj > 0 ? "+" : ""}${calAdj})</button>` : ""}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const applyBtn = document.getElementById("applyCalibrationBtn");
+  if (applyBtn) {
+    applyBtn.addEventListener("click", () => {
+      const adj = Number(applyBtn.dataset.adj) || 0;
+      state.calorieCalibration = clamp((Number(state.calorieCalibration) || 0) + adj, -400, 400);
+      renderAll();
+      showToast(`ปรับจูนแคลอรี่ตามผลจริง ${adj > 0 ? "+" : ""}${adj} kcal/วัน เรียบร้อย!`);
+    });
+  }
+  const resetCalBtn = document.getElementById("resetCalibrationBtn");
+  if (resetCalBtn) {
+    resetCalBtn.addEventListener("click", () => {
+      state.calorieCalibration = 0;
+      renderAll();
+      showToast("รีเซ็ตค่าปรับจูนแคลอรี่กลับเป็นค่าตั้งต้นแล้ว");
+    });
+  }
+}
+
+function renderProjectionChart(startW, endW, totalWeeks) {
+  const container = document.getElementById("projectionChart");
+  const W = 620, H = 260;
+  const padL = 56, padR = 34, padT = 30, padB = 38;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const steps = 6;
+  const points = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const eased = startW > endW ? Math.pow(t, 0.88) : t;
+    const wk = Math.round(totalWeeks * t);
+    const val = startW + (endW - startW) * eased;
+    points.push({ wk, val });
+  }
+
+  // Actual check-in points mapped onto elapsed weeks
+  const sortedLogs = [...(state.checkins || [])].sort((a, b) => a.date.localeCompare(b.date));
+  const actualPoints = [];
+  if (sortedLogs.length >= 1) {
+    const t0 = new Date(sortedLogs[0].date).getTime();
+    for (const log of sortedLogs) {
+      const wk = clamp((new Date(log.date).getTime() - t0) / (1000 * 60 * 60 * 24 * 7), 0, totalWeeks);
+      actualPoints.push({ wk, val: Number(log.weight), date: log.date });
+    }
+  }
+
+  const allVals = [...points.map((p) => p.val), ...actualPoints.map((p) => p.val)];
+  const minVal = Math.floor(Math.min(...allVals) - 1.5);
+  const maxVal = Math.ceil(Math.max(...allVals) + 2.0);
+  const range = Math.max(2, maxVal - minVal);
+
+  const mapX = (wk) => padL + (wk / Math.max(1, totalWeeks)) * plotW;
+  const mapY = (val) => padT + plotH - ((val - minVal) / range) * plotH;
+
+  const pathD = points.map((p, i) => `${i === 0 ? "M" : "L"} ${mapX(p.wk).toFixed(1)} ${mapY(p.val).toFixed(1)}`).join(" ");
+  const areaD = `${pathD} L ${mapX(totalWeeks).toFixed(1)} ${(padT + plotH).toFixed(1)} L ${padL} ${(padT + plotH).toFixed(1)} Z`;
+
+  const actualPathD = actualPoints.length >= 2
+    ? actualPoints.map((p, i) => `${i === 0 ? "M" : "L"} ${mapX(p.wk).toFixed(1)} ${mapY(p.val).toFixed(1)}`).join(" ")
+    : "";
+
+  // Horizontal grid lines (4 lines)
+  const yTicks = [];
+  for (let i = 0; i <= 3; i++) {
+    const v = minVal + (range * i) / 3;
+    yTicks.push({ v, y: mapY(v) });
+  }
+
+  container.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="กราฟเปรียบเทียบน้ำหนักคาดการณ์และน้ำหนักจริง">
+      <defs>
+        <linearGradient id="projGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#10B981" stop-opacity="0.28" />
+          <stop offset="100%" stop-color="#10B981" stop-opacity="0.02" />
+        </linearGradient>
+      </defs>
+
+      ${yTicks.map((t) => `
+        <line x1="${padL}" y1="${t.y.toFixed(1)}" x2="${W - padR}" y2="${t.y.toFixed(1)}" stroke="#E2E8F0" stroke-dasharray="4 4" />
+        <text x="${padL - 10}" y="${(t.y + 4).toFixed(1)}" text-anchor="end" fill="#64748B" font-size="11" font-family="Outfit, sans-serif">${t.v.toFixed(1)}</text>
+      `).join("")}
+
+      <path d="${areaD}" fill="url(#projGrad)" />
+      <path d="${pathD}" fill="none" stroke="#059669" stroke-width="3" stroke-dasharray="${actualPoints.length >= 2 ? "6 4" : "none"}" stroke-linecap="round" stroke-linejoin="round" />
+
+      ${points.map((p, idx) => {
+        const cx = mapX(p.wk);
+        const cy = mapY(p.val);
+        const isFirst = idx === 0;
+        const isEnd = idx === points.length - 1;
+        const labelX = isFirst ? cx + 8 : (isEnd ? cx - 4 : cx);
+        const anchor = isFirst ? "start" : (isEnd ? "end" : "middle");
+        return `
+          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${isEnd ? 5.5 : 3.8}" fill="${isEnd ? "#059669" : "#FFFFFF"}" stroke="#059669" stroke-width="2.2" />
+          <text x="${labelX.toFixed(1)}" y="${(cy - 11).toFixed(1)}" text-anchor="${anchor}" fill="#0F172A" font-size="11" font-weight="700" font-family="Outfit, sans-serif">${p.val.toFixed(1)}</text>
+          <text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="#64748B" font-size="11" font-family="Prompt, sans-serif">${p.wk === 0 ? "เริ่มต้น" : `สัปดาห์ ${p.wk}`}</text>
+        `;
+      }).join("")}
+
+      ${actualPathD ? `<path d="${actualPathD}" fill="none" stroke="#EA580C" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />` : ""}
+      ${actualPoints.map((p, idx) => {
+        const cx = mapX(p.wk);
+        const cy = mapY(p.val);
+        const isLatest = idx === actualPoints.length - 1;
+        const pillX = clamp(cx + 10, padL + 46, W - padR - 64);
+        const pillY = Math.max(4, cy - 22);
+        return `
+          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${isLatest ? 6 : 4.5}" fill="#EA580C" stroke="#FFFFFF" stroke-width="2" />
+          ${isLatest ? `
+            <rect x="${pillX.toFixed(1)}" y="${pillY.toFixed(1)}" width="62" height="17" rx="8.5" fill="#EA580C" />
+            <text x="${(pillX + 31).toFixed(1)}" y="${(pillY + 12).toFixed(1)}" text-anchor="middle" fill="#FFFFFF" font-size="10" font-weight="700" font-family="Outfit, sans-serif">จริง ${p.val.toFixed(1)}</text>
+          ` : ""}
+        `;
+      }).join("")}
+    </svg>
+  `;
+}
+
+function renderCheckinList() {
+  const listEl = document.getElementById("checkinList");
+  if (!state.checkins.length) {
+    listEl.innerHTML = `<p class="muted small" style="padding:8px 0;">ยังไม่มีบันทึก — ลองบันทึกน้ำหนักเริ่มต้นของวันนี้เพื่อติดตามผลทุกสัปดาห์</p>`;
+    return;
+  }
+
+  const sorted = [...state.checkins].sort((a, b) => b.date.localeCompare(a.date));
+  listEl.innerHTML = sorted.map((c) => {
+    const diff = Number((c.weight - state.weight).toFixed(1));
+    const diffStr = diff === 0 ? "เท่าเริ่มต้น" : `${diff > 0 ? "+" : ""}${diff} กก.`;
+    const waistBadge = c.waist ? `<span class="badge badge--blue num">เอว ${Number(c.waist).toFixed(1)} ซม.</span>` : "";
+    return `
+      <div class="checkin-item">
+        <div class="checkin-left">
+          <span class="badge badge--dark num">${c.date}</span>
+          <strong class="num">${Number(c.weight).toFixed(1)} กก.</strong>
+          <span class="badge badge--emerald">${diffStr}</span>
+          ${waistBadge}
+          <span class="muted">${escapeHtml(c.note || "บันทึกประจำสัปดาห์")}</span>
+        </div>
+        <button type="button" class="checkin-delete" data-del-checkin="${c.id}" title="ลบรายการ">ลบ</button>
+      </div>
+    `;
+  }).join("");
+
+  listEl.querySelectorAll("[data-del-checkin]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.delCheckin;
+      state.checkins = state.checkins.filter((item) => item.id !== id);
+      saveState();
+      renderTimelineTab(calculatePlan());
+      showToast("ลบรายการบันทึกแล้ว");
+    });
+  });
+}
+
+/* ================= REST TIMER & WEB AUDIO ================= */
+function updateTimerDisplay() {
+  const m = String(Math.floor(timerRemainSec / 60)).padStart(2, "0");
+  const s = String(timerRemainSec % 60).padStart(2, "0");
+  document.getElementById("timerDisplay").textContent = `${m}:${s}`;
+}
+
+function setTimerSeconds(sec) {
+  stopTimer();
+  timerTotalSec = sec;
+  timerRemainSec = sec;
+  updateTimerDisplay();
+  document.getElementById("timerStateLabel").textContent = "พร้อมใช้งาน";
+  document.querySelectorAll(".timer-presets .chip-btn").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.timer) === sec);
+  });
+}
+
+function startTimer() {
+  if (timerInterval) {
+    stopTimer();
+    return;
+  }
+  if (timerRemainSec <= 0) timerRemainSec = timerTotalSec;
+  document.getElementById("timerStartBtn").textContent = "หยุดชั่วคราว";
+  document.getElementById("timerStateLabel").textContent = "กำลังนับถอยหลัง";
+  timerInterval = setInterval(() => {
+    timerRemainSec--;
+    updateTimerDisplay();
+    if (timerRemainSec <= 0) {
+      stopTimer();
+      document.getElementById("timerStateLabel").textContent = "ครบเวลาพัก! ลุยเซ็ตถัดไป";
+      playBeep();
+      showToast("⏰ ครบเวลาพักแล้ว! ลุยเซ็ตถัดไปได้เลย");
+    }
+  }, 1000);
+}
+
+function stopTimer() {
+  if (timerInterval) {
+    clearInterval(timerInterval);
+    timerInterval = null;
+  }
+  document.getElementById("timerStartBtn").textContent = "เริ่มจับเวลา";
+}
+
+function playBeep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = 880;
+    gain.gain.setValueAtTime(0.15, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.45);
+  } catch {
+    // audio optional
+  }
+}
+
+/* ================= NAVIGATION & EVENTS ================= */
+function switchTab(tabId) {
+  state.activeTab = tabId;
+  document.querySelectorAll(".tab-panel").forEach((panel) => {
+    panel.classList.toggle("active", panel.id === `tab-${tabId}`);
+  });
+  document.querySelectorAll(".nav-tab, .mobile-nav-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === tabId);
+  });
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  saveState();
+}
+
+function bindEvents() {
+  // Navigation tabs
+  document.querySelectorAll("[data-tab]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.preventDefault();
+      switchTab(el.dataset.tab);
+    });
+  });
+
+  document.querySelectorAll("[data-jump]").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.jump));
+  });
+
+  document.getElementById("goToWorkoutBtn").addEventListener("click", () => switchTab("workout"));
+
+  document.getElementById("resetDefaultBtn").addEventListener("click", () => {
+    state = structuredClone(DEFAULT_STATE);
+    renderAll();
+    showToast("รีเซ็ตค่าเริ่มต้นเรียบร้อย");
+  });
+
+  // Gender toggle
+  document.querySelectorAll("#genderToggle .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.gender = btn.dataset.gender;
+      // adjust sensible defaults if still untouched
+      if (state.gender === "female" && state.height === 172 && state.weight === 74) {
+        state.height = 160;
+        state.weight = 58;
+        state.targetWeight = 52;
+      } else if (state.gender === "male" && state.height === 160 && state.weight === 58) {
+        state.height = 172;
+        state.weight = 74;
+        state.targetWeight = 67;
+      }
+      renderAll();
+    });
+  });
+
+  // Goal choices
+  document.querySelectorAll("#goalChoices .choice-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.goal = btn.dataset.goal;
+      renderAll();
+    });
+  });
+
+  // Lifestyle choices
+  document.querySelectorAll("#lifestyleChoices .choice-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.lifestyle = btn.dataset.lifestyle;
+      state.mealMode = state.lifestyle === "busy" ? "busy" : "prep";
+      renderAll();
+    });
+  });
+
+  // Location choices
+  document.querySelectorAll("#locationChoices .choice-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.location = btn.dataset.location;
+      renderAll();
+    });
+  });
+
+  // Level choices
+  document.querySelectorAll("#levelChoices .choice-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.level = btn.dataset.level;
+      renderAll();
+    });
+  });
+
+  // Numeric inputs
+  ["inputAge", "inputHeight", "inputWeight", "inputTargetWeight"].forEach((id) => {
+    const keyMap = {
+      inputAge: "age",
+      inputHeight: "height",
+      inputWeight: "weight",
+      inputTargetWeight: "targetWeight"
+    };
+    document.getElementById(id).addEventListener("input", (e) => {
+      const val = parseFloat(e.target.value);
+      if (!Number.isNaN(val) && val > 0) {
+        state[keyMap[id]] = val;
+        renderAll();
+      }
+    });
+  });
+
+  document.getElementById("inputActivity").addEventListener("change", (e) => {
+    state.activity = parseFloat(e.target.value);
+    renderAll();
+  });
+
+  // Workout quick switches
+  document.querySelectorAll("#quickLocationSwitch .seg-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.location = b.dataset.val;
+      renderAll();
+      showToast(`สลับเป็นตาราง${state.location === "home" ? "ออกกำลังกายที่บ้าน" : "ออกกำลังกายที่ยิม"}`);
+    });
+  });
+  document.querySelectorAll("#quickLevelSwitch .seg-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.level = b.dataset.val;
+      renderAll();
+      showToast(`สลับเป็น${state.level === "beginner" ? "ฉบับมือใหม่" : "ฉบับมืออาชีพ"}`);
+    });
+  });
+  document.querySelectorAll("#quickLifestyleSwitch .seg-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.lifestyle = b.dataset.val;
+      renderAll();
+      showToast(`สลับเป็นตาราง${state.lifestyle === "busy" ? "คนทำงานเวลาน้อย" : "คนมีเวลาจัดเต็ม"}`);
+    });
+  });
+
+  // Home equipment custom input & clear
+  const clearEqBtn = document.getElementById("clearHomeEqBtn");
+  if (clearEqBtn) {
+    clearEqBtn.addEventListener("click", () => {
+      state.homeEquipment = [];
+      state.customEquipment = [];
+      renderAll();
+      showToast("เปลี่ยนเป็นโหมด Bodyweight ล้วน (ไม่ใช้อุปกรณ์) แล้ว");
+    });
+  }
+
+  const customEqForm = document.getElementById("customEquipmentForm");
+  if (customEqForm) {
+    customEqForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const input = document.getElementById("customEquipmentInput");
+      const raw = input.value.trim();
+      if (!raw) return;
+
+      const entries = raw.split(/[,،、\n]+/).map((s) => s.trim()).filter(Boolean);
+      for (const name of entries) {
+        let mapsTo = null;
+        for (const rule of CUSTOM_EQ_KEYWORDS) {
+          if (rule.match.test(name)) {
+            mapsTo = rule.mapsTo;
+            break;
+          }
+        }
+        const alreadyExists = (state.customEquipment || []).some(
+          (item) => item.name.toLowerCase() === name.toLowerCase()
+        );
+        if (!alreadyExists) {
+          state.customEquipment = [...(state.customEquipment || []), { name, mapsTo }];
+        }
+      }
+
+      input.value = "";
+      renderAll();
+      showToast(`เพิ่มอุปกรณ์ "${entries.join(", ")}" และอัปเดตตารางฝึกแล้ว!`);
+    });
+  }
+
+  // Clear checks
+  document.getElementById("clearChecksBtn").addEventListener("click", () => {
+    const prefix = `${state.selectedDayIdx}_`;
+    Object.keys(state.checkedExercises).forEach((k) => {
+      if (k.startsWith(prefix)) delete state.checkedExercises[k];
+    });
+    renderWorkoutTab(calculatePlan());
+    saveState();
+    showToast("ล้างเช็คลิสต์ของวันนี้แล้ว");
+  });
+
+  // Timer controls
+  document.querySelectorAll(".timer-presets .chip-btn").forEach((b) => {
+    b.addEventListener("click", () => setTimerSeconds(Number(b.dataset.timer)));
+  });
+  document.getElementById("timerStartBtn").addEventListener("click", startTimer);
+  document.getElementById("timerResetBtn").addEventListener("click", () => setTimerSeconds(timerTotalSec));
+
+  // Nutrition controls
+  document.querySelectorAll("#mealModeSwitch .seg-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.mealMode = b.dataset.mode;
+      renderNutritionTab(calculatePlan());
+      syncPlannerInputs();
+      saveState();
+    });
+  });
+  document.getElementById("shuffleMealsBtn").addEventListener("click", () => {
+    ["breakfast", "lunch", "snack", "dinner"].forEach((slot) => {
+      state.mealIndices[slot] = (state.mealIndices[slot] || 0) + 1;
+    });
+    renderNutritionTab(calculatePlan());
+    saveState();
+    showToast("สุ่มชุดเมนูใหม่เรียบร้อย");
+  });
+  document.getElementById("resetWaterBtn").addEventListener("click", () => {
+    state.waterCount = 0;
+    renderNutritionTab(calculatePlan());
+    saveState();
+  });
+
+  // Smart Canteen Advisor events
+  const canteenInput = document.getElementById("canteenInput");
+  const canteenSlot = document.getElementById("canteenMealSlot");
+  const runCanteenAnalysis = () => {
+    state.canteenInput = canteenInput.value;
+    state.canteenSlot = canteenSlot.value;
+    renderCanteenResults(calculatePlan());
+    saveState();
+  };
+
+  document.getElementById("analyzeCanteenBtn").addEventListener("click", () => {
+    runCanteenAnalysis();
+    if (!canteenInput.value.trim()) {
+      showToast("กรุณาพิมพ์รายการอาหารที่มีวันนี้ก่อนนะครับ");
+    } else {
+      showToast("วิเคราะห์และจัดอันดับเมนูโรงอาหารเรียบร้อย!");
+    }
+  });
+
+  document.getElementById("clearCanteenBtn").addEventListener("click", () => {
+    canteenInput.value = "";
+    state.canteenInput = "";
+    renderCanteenResults(calculatePlan());
+    saveState();
+  });
+
+  canteenSlot.addEventListener("change", runCanteenAnalysis);
+  canteenInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      runCanteenAnalysis();
+    }
+  });
+
+  document.querySelectorAll("#canteenStyleSwitch .seg-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.canteenStyle = b.dataset.style;
+      syncPlannerInputs();
+      renderCanteenResults(calculatePlan());
+      saveState();
+      showToast(
+        state.canteenStyle === "tray"
+          ? "สลับเป็นโหมดกับข้าวถาด (แนะนำวิธีตัก & จับคู่ 2 อย่าง)"
+          : "สลับเป็นโหมดร้านตามสั่ง (แนะนำทริคสั่งแม่ค้าปรับสูตร)"
+      );
+    });
+  });
+
+  document.querySelectorAll(".canteen-presets [data-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const presetKey = btn.dataset.preset;
+      const text = CANTEEN_PRESETS[presetKey] || "";
+      canteenInput.value = text;
+      state.canteenInput = text;
+      if (presetKey === "tray") {
+        state.canteenStyle = "tray";
+        state.canteenSlot = "lunch";
+      } else if (presetKey === "cafe") {
+        state.canteenStyle = "ordered";
+        state.canteenSlot = "snack";
+      } else {
+        state.canteenStyle = "ordered";
+        state.canteenSlot = "lunch";
+      }
+      canteenSlot.value = state.canteenSlot;
+      syncPlannerInputs();
+      renderCanteenResults(calculatePlan());
+      saveState();
+      showToast("โหลดเมนูตัวอย่างและวิเคราะห์ให้แล้ว!");
+    });
+  });
+
+  // Check-in form
+  const dateInput = document.getElementById("logDate");
+  if (dateInput && !dateInput.value) {
+    dateInput.value = new Date().toISOString().slice(0, 10);
+  }
+  document.getElementById("checkinForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const date = document.getElementById("logDate").value;
+    const weight = parseFloat(document.getElementById("logWeight").value);
+    const waistVal = parseFloat(document.getElementById("logWaist").value);
+    const note = document.getElementById("logNote").value.trim();
+    if (!date || Number.isNaN(weight)) return;
+
+    state.checkins.push({
+      id: String(Date.now()),
+      date,
+      weight,
+      waist: Number.isNaN(waistVal) ? null : waistVal,
+      note
+    });
+    document.getElementById("logWeight").value = "";
+    document.getElementById("logWaist").value = "";
+    document.getElementById("logNote").value = "";
+    saveState();
+    renderTimelineTab(calculatePlan());
+    showToast(`บันทึกน้ำหนัก ${weight.toFixed(1)} กก. และอัปเดตกราฟผลจริงแล้ว!`);
+  });
+
+  // Demo 4-week check-ins button so user can immediately see how Adaptive Reality Check works
+  const demoBtn = document.getElementById("demoCheckinBtn");
+  if (demoBtn) {
+    demoBtn.addEventListener("click", () => {
+      const baseW = Number(state.weight) || 74;
+      const now = new Date();
+      const fmt = (daysAgo) => {
+        const d = new Date(now.getTime() - daysAgo * 86400000);
+        return d.toISOString().slice(0, 10);
+      };
+      // Simulate 4 weeks where weight slows down slightly in weeks 3-4 so user sees adaptive coach trigger!
+      state.checkins = [
+        { id: "demo1", date: fmt(28), weight: Number(baseW.toFixed(1)), waist: 86, note: "เริ่มต้นสัปดาห์ที่ 1" },
+        { id: "demo2", date: fmt(21), weight: Number((baseW - 0.5).toFixed(1)), waist: 85.7, note: "สัปดาห์ 2 ลดตามแผน ตัวเบาขึ้น" },
+        { id: "demo3", date: fmt(14), weight: Number((baseW - 0.6).toFixed(1)), waist: 85.6, note: "สัปดาห์ 3 มีกินเลี้ยง 1 มื้อ" },
+        { id: "demo4", date: fmt(7), weight: Number((baseW - 0.5).toFixed(1)), waist: 85.5, note: "สัปดาห์ 4 น้ำหนักเริ่มนิ่ง" }
+      ];
+      saveState();
+      renderTimelineTab(calculatePlan());
+      showToast("จำลองข้อมูล 4 สัปดาห์แล้ว — ดูผลวิเคราะห์ & ปุ่มปรับแคลอรี่อัตโนมัติได้เลย!");
+    });
+  }
+
+  // Modal close
+  document.getElementById("modalCloseBtn").addEventListener("click", closeExerciseModal);
+  document.getElementById("exerciseModal").addEventListener("click", (e) => {
+    if (e.target.id === "exerciseModal") closeExerciseModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeExerciseModal();
+  });
+}
+
+/* ================= UTILITIES ================= */
+function clamp(val, min, max) {
+  return Math.min(max, Math.max(min, val));
+}
+
+function formatNum(n) {
+  return Number(n).toLocaleString("th-TH");
+}
+
+function setValIfNotFocused(id, val) {
+  const el = document.getElementById(id);
+  if (el && document.activeElement !== el) {
+    el.value = val;
+  }
+}
+
+function escapeHtml(str) {
+  return str
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2300);
+}
+
+/* ================= PWA INSTALL & SERVICE WORKER ================= */
+let deferredInstallPrompt = null;
+
+function initPWA() {
+  // Register Service Worker (works on HTTPS like Vercel & localhost)
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {
+      // ignore on file:// protocol
+    });
+  }
+
+  const installBtn = document.getElementById("installAppBtn");
+  if (!installBtn) return;
+
+  // Hide install button if already running as installed standalone mobile app
+  const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  if (isStandalone) {
+    installBtn.classList.add("hidden");
+    return;
+  }
+
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+  });
+
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    installBtn.classList.add("hidden");
+    showToast("🎉 ติดตั้ง FitCraft TH ลงบนหน้าจอมือถือสำเร็จแล้ว!");
+  });
+
+  installBtn.addEventListener("click", async () => {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      const { outcome } = await deferredInstallPrompt.userChoice;
+      if (outcome === "accepted") {
+        deferredInstallPrompt = null;
+      }
+      return;
+    }
+
+    // Fallback guide modal for iOS Safari / desktop browsers
+    document.getElementById("modalBody").innerHTML = `
+      <span class="step-badge">📱 INSTALL AS MOBILE APP (PWA)</span>
+      <h2 id="modalTitle" style="margin-bottom:6px;">ติดตั้ง FitCraft TH ไว้บนหน้าจอมือถือ</h2>
+      <p class="muted" style="margin-bottom:14px;">เปิดใช้งานเต็มหน้าจอได้เหมือนแอพจริง ไม่ต้องโหลดจาก App Store / Play Store</p>
+
+      <div class="modal-box modal-box--tip">
+        <strong>🍎 สำหรับ iPhone / iPad (เปิดด้วย Safari):</strong>
+        <ol class="modal-steps" style="margin:6px 0 0;">
+          <li>เปิดลิงก์เว็บนี้ผ่านเบราว์เซอร์ <strong>Safari</strong></li>
+          <li>แตะปุ่ม <strong>แชร์ (สี่เหลี่ยมมีลูกศรชี้ขึ้น ⬆️)</strong> ด้านล่างจอ</li>
+          <li>เลื่อนลงแล้วเลือก <strong>"เพิ่มไปยังหน้าจอโฮม" (Add to Home Screen)</strong></li>
+          <li>กด <strong>"เพิ่ม" (Add)</strong> — ไอคอน FitCraft TH จะขึ้นบนหน้าจอทันที</li>
+        </ol>
+      </div>
+
+      <div class="modal-box" style="background:var(--blue-soft);border:1px solid #bfdbfe;color:#1e3a8a;margin-top:10px;">
+        <strong>🤖 สำหรับ Android (เปิดด้วย Chrome):</strong>
+        <ol class="modal-steps" style="margin:6px 0 0;color:#1e3a8a;">
+          <li>เปิดลิงก์เว็บนี้ผ่าน <strong>Google Chrome</strong></li>
+          <li>แตะเมนู <strong>จุด 3 จุด (⋮)</strong> มุมขวาบน</li>
+          <li>เลือก <strong>"ติดตั้งแอพ" (Install app)</strong> หรือ <strong>"เพิ่มลงหน้าจอหลัก"</strong></li>
+        </ol>
+      </div>
+    `;
+    const modal = document.getElementById("exerciseModal");
+    modal.classList.add("open");
+    modal.setAttribute("aria-hidden", "false");
+  });
+}
+
+/* ================= INIT ================= */
+document.addEventListener("DOMContentLoaded", () => {
+  bindEvents();
+  initPWA();
+  updateTimerDisplay();
+  renderAll();
+  switchTab(state.activeTab || "planner");
+});
