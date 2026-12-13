@@ -1378,6 +1378,120 @@ p {
   color: var(--danger);
 }
 
+/* ================= FULL-BODY MUSCLE ANATOMY COVERAGE MAP ================= */
+.anatomy-card {
+  margin-bottom: 18px;
+  padding: 18px 20px;
+  border: 1.5px solid rgba(37, 99, 235, 0.2);
+  background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
+}
+
+.anatomy-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.anatomy-group-card {
+  background: #fff;
+  border: 1.5px solid var(--border);
+  border-radius: 13px;
+  padding: 11px 13px;
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--font-th);
+  transition: all 0.16s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.anatomy-group-card:hover {
+  border-color: var(--blue);
+  transform: translateY(-1px);
+}
+
+.anatomy-group-card.active {
+  border-color: var(--emerald);
+  background: #f0fdf8;
+  box-shadow: 0 0 0 3px var(--emerald-ring);
+}
+
+.anatomy-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.anatomy-group-title {
+  font-weight: 700;
+  font-size: 0.88rem;
+  color: var(--ink);
+}
+
+.anatomy-zones-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.zone-pill {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--emerald-soft);
+  color: #065f46;
+}
+
+.zone-pill--miss {
+  background: #f1f5f9;
+  color: var(--muted);
+}
+
+.anatomy-explorer-drawer {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1.5px solid rgba(5, 150, 105, 0.25);
+}
+
+.anatomy-drawer-list {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.anatomy-ex-mini {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+}
+
+@media (max-width: 900px) {
+  .anatomy-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .anatomy-drawer-list {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .anatomy-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .day-strip {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
@@ -2243,6 +2357,87 @@ p {
 .meal-card--custom {
   border-color: var(--emerald);
   box-shadow: 0 0 0 3px var(--emerald-ring);
+}
+
+.meal-card--pinned {
+  border-color: var(--violet);
+  background: linear-gradient(180deg, #ffffff 0%, #faf8ff 100%);
+}
+
+.repeat-guide-strip {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.repeat-guide-item {
+  border-radius: 14px;
+  padding: 12px 15px;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.repeat-guide-item--ok {
+  background: var(--emerald-soft);
+  border: 1px solid rgba(5, 150, 105, 0.25);
+  color: #065f46;
+}
+
+.repeat-guide-item--rotate {
+  background: var(--blue-soft);
+  border: 1px solid rgba(37, 99, 235, 0.22);
+  color: #1e3a8a;
+}
+
+.meal-card-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.btn-pin {
+  background: var(--surface-soft);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-2);
+}
+
+.btn-pin.active {
+  background: var(--violet);
+  border-color: var(--violet);
+  color: #fff;
+}
+
+.meal-slot--pre {
+  background: var(--amber-soft);
+  color: #c2410c;
+}
+
+.meal-slot--post {
+  background: var(--violet-soft);
+  color: #6d28d9;
+}
+
+.meal-slot--dinner {
+  background: var(--blue-soft);
+  color: #1d4ed8;
+}
+
+.meal-count-pill {
+  font-family: var(--font-num);
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+@media (max-width: 768px) {
+  .repeat-guide-strip {
+    grid-template-columns: 1fr;
+  }
 }
 
 .meals-grid {

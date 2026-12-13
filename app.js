@@ -21,7 +21,8 @@ const DEFAULT_STATE = {
   level: "beginner",      // beginner | pro
   selectedDayIdx: 0,      // 0..6 (Mon..Sun)
   mealMode: "busy",       // busy | prep
-  mealIndices: { breakfast: 0, lunch: 0, snack: 0, dinner: 0 },
+  mealIndices: { breakfast: 0, lunch: 0, pre_workout: 0, post_workout: 0, dinner: 0 },
+  pinnedMeals: {},        // { breakfast?: true, pre_workout?: true, ... }
   canteenSlot: "lunch",
   canteenStyle: "tray",   // tray (กับข้าวถาด) | ordered (ร้านตามสั่ง)
   canteenInput: "",
@@ -54,6 +55,7 @@ function loadState() {
       ...structuredClone(DEFAULT_STATE),
       ...parsed,
       mealIndices: { ...DEFAULT_STATE.mealIndices, ...(parsed.mealIndices || {}) },
+      pinnedMeals: { ...(parsed.pinnedMeals || {}) },
       customMeals: { ...(parsed.customMeals || {}) },
       checkedExercises: { ...(parsed.checkedExercises || {}) },
       workoutHistory: Array.isArray(parsed.workoutHistory) ? parsed.workoutHistory : [],
@@ -217,10 +219,13 @@ function getExerciseDemoType(exId) {
     gym_squat_legpress: "squat",
     home_pushup: "pushup",
     home_band_chest: "pushup",
+    home_upper_chest: "pushup",
+    home_lower_chest: "pushup",
     home_db_chest_press: "bench_press",
     home_bench_db_press: "bench_press",
     gym_bench_press: "bench_press",
     gym_incline_db_press: "bench_press",
+    gym_lower_chest_dip: "bench_press",
     home_lunge: "lunge",
     home_bulgarian_bench: "lunge",
     home_glute_bridge: "glute_bridge",
@@ -234,15 +239,20 @@ function getExerciseDemoType(exId) {
     gym_lat_pulldown: "pulldown",
     home_shoulder_press: "shoulder_press",
     home_lateral_raise: "lateral_raise",
+    home_rear_delt: "lateral_raise",
     gym_cable_fly_shoulder: "lateral_raise",
     home_tricep_dip: "arms",
     home_db_bicep_tricep: "arms",
+    home_traps_forearm: "arms",
     gym_arms_superset: "arms",
     home_rdl: "hinge",
     home_kb_swing: "hinge",
+    home_calf_raise: "squat",
+    gym_leg_curl_calf: "lunge",
     home_plank: "plank",
     home_ab_wheel: "plank",
     home_bicycle_crunch: "crunch",
+    home_oblique_twist: "crunch",
     home_hanging_leg_raise: "crunch",
     gym_core_cable: "crunch",
     home_mountain_climber: "cardio",
@@ -532,6 +542,36 @@ function getRecommendedLoad(ex, plan) {
     home_band_chest: () => ({ short: isPro ? "ยางยืดแรงต้าน กลาง–หนัก (15–25 กก.)" : "ยางยืดแรงต้าน เบา–กลาง (7–12 กก.)", detail: "ปรับความตึงโดยทบสายหรือจับให้สั้นลง" }),
     home_band_glute: () => ({ short: isPro ? "Loop Band ระดับ Heavy (15–20 กก.)" : "Loop Band ระดับ Medium (8–12 กก.)", detail: "สวมเหนือเข่า 2 นิ้ว กางเข่าต้านแรงยางตลอดเซ็ต" }),
     home_pullup: () => ({ short: isPro ? "น้ำหนักตัว (+เป้ 5–10 กก.)" : "น้ำหนักตัว (ใช้ยางยืดช่วยพยุงได้)", detail: "มือใหม่ใช้ยางยืดเส้นใหญ่คล้องบาร์รองใต้เข่าช่วยพยุง หรือทำ Negative ลดตัวช้า 4 วิ" }),
+    home_upper_chest: () => {
+      const r = isMale ? (isPro ? rangeStr(14, 20) : rangeStr(6, 9)) : (isPro ? rangeStr(7, 10) : rangeStr(3, 5));
+      return { short: isPro ? `พาดเท้าสูง / ดัมเบล ${r}/ข้าง` : `น้ำหนักตัว / ดัมเบล ${r}/ข้าง`, detail: `หากมีม้านั่งปรับเอียง 30° ใช้ดัมเบลข้างละ ${r} • หากเล่นตัวเปล่าใช้ Decline Push-Up พาดเท้าสูง` };
+    },
+    home_lower_chest: () => ({ short: isPro ? "น้ำหนักตัว (+เป้ 5–8 กก.)" : "น้ำหนักตัว (วางมือบนโต๊ะ)", detail: "มือใหม่วางมือบนขอบโต๊ะมั่นคง • มืออาชีพทำ Chest Dip โน้มตัวหน้า 20° เพื่อตัดขอบอกล่างชัด" }),
+    home_rear_delt: () => {
+      const r = isMale ? (isPro ? rangeStr(6, 10) : rangeStr(2, 4)) : (isPro ? rangeStr(3, 5) : rangeStr(1, 2.5));
+      return { short: `ดัมเบลเบาข้างละ ${r} / ยางยืด`, detail: `ไหล่หลังเป็นมัดเล็ก ควรใช้น้ำหนักเบาข้างละ ${r} (หรือขวดน้ำ/ยางยืด) เพื่อคุมฟอร์มไม่เหวี่ยงหลัง` };
+    },
+    home_traps_forearm: () => {
+      const r = isMale ? (isPro ? rangeStr(14, 22) : rangeStr(6, 10)) : (isPro ? rangeStr(7, 11) : rangeStr(3, 6));
+      return { short: `ดัมเบลข้างละ ${r}`, detail: `Shrug ยักบ่าและ Hammer Curl ใช้ดัมเบลข้างละ ${r} (หรือกระเป๋าเป้ถ่วงน้ำหนัก)` };
+    },
+    home_calf_raise: () => {
+      const r = isMale ? (isPro ? rangeStr(12, 20) : rangeStr(5, 10)) : (isPro ? rangeStr(8, 14) : rangeStr(3, 6));
+      return { short: isPro ? `ขาเดียว + ถือ ${r}` : `น้ำหนักตัว (หรือถือ ${r})`, detail: `น่องทนทานสูง! มือใหม่เขย่ง 2 ขาบนขอบบันได • มืออาชีพเขย่งทีละข้างพร้อมถือดัมเบล ${r}` };
+    },
+    home_oblique_twist: () => {
+      const r = isMale ? (isPro ? rangeStr(6, 12) : rangeStr(3, 5)) : (isPro ? rangeStr(4, 8) : rangeStr(2, 4));
+      return { short: isPro ? `น้ำหนักตัว / ถือ ${r}` : "น้ำหนักตัว (Side Plank)", detail: `Side Plank ใช้แรงต้านตัวเปล่า • ถ้าทำ Russian Twist ถือดัมเบล 1 ลูกหนัก ${r}` };
+    },
+    gym_lower_chest_dip: () => {
+      const w = isMale ? (isPro ? rangeStr(15, 22.5, true) : rangeStr(7.5, 12.5, true)) : (isPro ? rangeStr(7.5, 12.5, true) : rangeStr(5, 7.5, true));
+      return { short: `เคเบิลข้างละ ${w} | บาร์ Dip`, detail: `High-to-Low Cable Fly ตั้งน้ำหนักข้างละ ${w} หรือเล่น Chest Dip โน้มตัวหน้า` };
+    },
+    gym_leg_curl_calf: () => {
+      const lc = isMale ? (isPro ? rangeStr(45, 65, true) : rangeStr(25, 35, true)) : (isPro ? rangeStr(30, 45, true) : rangeStr(15, 25, true));
+      const cf = isMale ? (isPro ? rangeStr(55, 85, true) : rangeStr(30, 45, true)) : (isPro ? rangeStr(35, 55, true) : rangeStr(20, 32.5, true));
+      return { short: `Leg Curl ${lc} | น่อง ${cf}`, detail: `เครื่อง Leg Curl ตั้งที่ ${lc} และ Calf Raise Machine ตั้งที่ ${cf}` };
+    },
 
     // Gym Barbell, Dumbbell, Cable & Machines
     gym_bench_press: () => {
@@ -654,6 +694,24 @@ function resolveHomeSlots(slots, eqSet) {
         if (eqSet.has("bands")) list.push("home_band_chest");
         list.push("home_pushup");
         break;
+      case "upper_chest":
+        list.push("home_upper_chest", "home_bench_db_press", "home_pushup");
+        break;
+      case "lower_chest":
+        list.push("home_lower_chest", "home_pushup");
+        break;
+      case "rear_delt":
+        list.push("home_rear_delt", "home_superman");
+        break;
+      case "traps_forearm":
+        list.push("home_traps_forearm", "home_db_bicep_tricep");
+        break;
+      case "calves":
+        list.push("home_calf_raise");
+        break;
+      case "obliques":
+        list.push("home_oblique_twist", "home_bicycle_crunch");
+        break;
       case "back":
         if (eqSet.has("pullup_bar")) list.push("home_pullup");
         if (eqSet.has("dumbbells")) list.push("home_row");
@@ -701,8 +759,8 @@ function resolveHomeSlots(slots, eqSet) {
         break;
       case "core2":
         if (eqSet.has("ab_wheel")) list.push("home_ab_wheel");
-        if (eqSet.has("pullup_bar")) list.push("home_hanging_leg_raise");
         list.push("home_bicycle_crunch", "home_plank");
+        if (eqSet.has("pullup_bar")) list.push("home_hanging_leg_raise");
         break;
       case "cardio":
         if (eqSet.has("treadmill")) list.push("home_cardio_machine");
@@ -751,24 +809,24 @@ function generateWeeklyWorkouts() {
     if (isHome) {
       return [
         {
-          day: dayNames[0], shortFocus: "ช่วงบน + แกนกลาง", isRest: false,
-          title: "Upper Body & Core (ด่วน 25 นาที)",
-          duration: isPro ? "30 นาที" : "25 นาที",
-          estBurn: isPro ? "240–290 kcal" : "180–220 kcal",
+          day: dayNames[0], shortFocus: "ช่วงบน (อกกลาง-หลัง-ไหล่)", isRest: false,
+          title: "Upper Body A — อกกลาง ปีกหลัง ไหล่หน้า & ท้องบน",
+          duration: isPro ? "32 นาที" : "26 นาที",
+          estBurn: isPro ? "250–300 kcal" : "190–230 kcal",
           warmup: `หมุนหัวไหล่ 30 วิ + แกว่งแขนเปิดอก 30 วิ + Arm Circles 1 นาที${customNote}`,
-          exercises: homeEx(["chest", "back", "shoulder", "core"])
+          exercises: homeEx(["chest", "back", "shoulder", "rear_delt", "core"])
         },
         {
-          day: dayNames[1], shortFocus: "ช่วงล่าง + ปั้นก้น", isRest: false,
-          title: isFemaleGlute ? "Glute & Lower Sculpt (ปั้นก้น-ขาเรียว)" : "Lower Body Strength (ขาแข็งแรงเผาผลาญสูง)",
-          duration: isPro ? "30 นาที" : "25 นาที",
-          estBurn: isPro ? "260–320 kcal" : "200–250 kcal",
+          day: dayNames[1], shortFocus: "ช่วงล่าง + ก้น + น่อง", isRest: false,
+          title: isFemaleGlute ? "Glute, Legs & Calves (ปั้นก้น-ขาเรียว-น่อง)" : "Lower Body Complete (ต้นขาหน้า-หลัง-ก้น-น่อง)",
+          duration: isPro ? "32 นาที" : "26 นาที",
+          estBurn: isPro ? "270–330 kcal" : "210–260 kcal",
           warmup: `หมุนสะโพก 1 นาที + Bodyweight Squat เบาๆ 15 ครั้ง${customNote}`,
-          exercises: homeEx(["squat", "glute", "lunge", "hinge"])
+          exercises: homeEx(["squat", "hinge", "lunge", "glute", "calves"])
         },
         {
-          day: dayNames[2], shortFocus: "พักฟื้น / เดินเบา", isRest: true,
-          title: "Active Recovery (วันพักฟื้นกล้ามเนื้อ)",
+          day: dayNames[2], shortFocus: "พักฟื้น / หลังบน", isRest: true,
+          title: "Active Recovery (ฟื้นฟูกล้ามเนื้อ & แก้หลังค่อม)",
           duration: "15–20 นาที",
           estBurn: "100–140 kcal",
           warmup: eqSet.has("treadmill")
@@ -777,14 +835,12 @@ function generateWeeklyWorkouts() {
           exercises: homeEx(["recovery"])
         },
         {
-          day: dayNames[3], shortFocus: isFatLoss ? "HIIT เบิร์นไขมัน" : "ช่วงบน & แขน", isRest: false,
-          title: isFatLoss ? "Express Fat-Burn HIIT & Core (เบิร์นไว)" : "Upper Hypertrophy & Arms (ไหล่-แขน-หลัง)",
-          duration: isPro ? "28 นาที" : "22 นาที",
-          estBurn: isFatLoss ? "280–350 kcal" : "210–260 kcal",
-          warmup: `ย่ำเท้าอยู่กับที่ 1 นาที + Jumping Jacks เบาๆ 30 วิ${customNote}`,
-          exercises: isFatLoss
-            ? homeEx(["cardio", "cardio2", "squat", "core2"])
-            : homeEx(["chest", "lateral", "arms", "back"])
+          day: dayNames[3], shortFocus: "อกบน-ล่าง + ไหล่-แขน-เอว", isRest: false,
+          title: "Upper Body B — อกบน อกล่าง ไหล่ข้าง บ่า-แขน & เอวข้าง",
+          duration: isPro ? "32 นาที" : "26 นาที",
+          estBurn: "230–290 kcal",
+          warmup: `ย่ำเท้าอยู่กับที่ 1 นาที + หมุนไหล่และข้อมือ 1 นาที${customNote}`,
+          exercises: homeEx(["upper_chest", "lower_chest", "lateral", "traps_forearm", "obliques"])
         },
         {
           day: dayNames[4], shortFocus: "พักกล้ามเนื้อ", isRest: true,
@@ -795,12 +851,12 @@ function generateWeeklyWorkouts() {
           exercises: []
         },
         {
-          day: dayNames[5], shortFocus: "เต็มตัว Full Body", isRest: false,
-          title: "Weekend Full Body Circuit (ครบทุกส่วน)",
+          day: dayNames[5], shortFocus: "เต็มตัว + ท้องล่าง/HIIT", isRest: false,
+          title: "Weekend Full Body & Core Complete (เก็บครบทุกส่วน)",
           duration: isPro ? "35 นาที" : "30 นาที",
-          estBurn: "260–330 kcal",
+          estBurn: "280–350 kcal",
           warmup: `World's Greatest Stretch ข้างละ 5 ครั้ง + หมุนข้อต่อทั่วตัว 3 นาที${customNote}`,
-          exercises: homeEx(["squat", "chest", "back", "glute", "core"])
+          exercises: homeEx(["squat", "back2", "arms", "cardio", "core2"])
         },
         {
           day: dayNames[6], shortFocus: "พัก & เตรียมสัปดาห์", isRest: true,
@@ -812,23 +868,23 @@ function generateWeeklyWorkouts() {
         }
       ];
     } else {
-      // BUSY + GYM (4 efficient compound days, 35-40 mins)
+      // BUSY + GYM (4 efficient compound days covering all 20 sub-regions)
       return [
         {
-          day: dayNames[0], shortFocus: "ช่วงบน (ดัน+ดึง)", isRest: false,
-          title: "Upper Body Express (อก-หลัง-ไหล่ ครบจบ)",
-          duration: isPro ? "40 นาที" : "35 นาที",
-          estBurn: "270–340 kcal",
+          day: dayNames[0], shortFocus: "อกกลาง-ล่าง + หลัง + ไหล่", isRest: false,
+          title: "Upper Body A — อกกลาง อกล่าง ปีกหลัง ไหล่ 3 ด้าน",
+          duration: isPro ? "42 นาที" : "36 นาที",
+          estBurn: "280–350 kcal",
           warmup: "หมุนไหล่ด้วยยางยืด/ดัมเบลเบา 2 นาที + วอร์มเซ็ตแรก 50% น้ำหนักจริง",
-          exercises: ex(["gym_bench_press", "gym_lat_pulldown", "gym_cable_fly_shoulder", "gym_arms_superset"])
+          exercises: ex(["gym_bench_press", "gym_lower_chest_dip", "gym_lat_pulldown", "gym_cable_fly_shoulder", "gym_arms_superset"])
         },
         {
-          day: dayNames[1], shortFocus: "ช่วงล่าง + ก้น", isRest: false,
-          title: isFemaleGlute ? "Glute & Legs Sculpt (เน้นก้น-ขา)" : "Lower Body Compound (ขา-ก้น-ท้อง)",
-          duration: isPro ? "40 นาที" : "35 นาที",
-          estBurn: "300–380 kcal",
+          day: dayNames[1], shortFocus: "ขา + ก้น + น่อง + ท้อง", isRest: false,
+          title: isFemaleGlute ? "Glute, Legs & Calves (เน้นก้น-ขา-น่อง)" : "Lower Body Complete (ขาหน้า-หลัง-ก้น-น่อง-ท้อง)",
+          duration: isPro ? "42 นาที" : "36 นาที",
+          estBurn: "310–390 kcal",
           warmup: "เดินบนลู่วิ่ง 3 นาที + Dynamic Leg Swings ข้างละ 10 ครั้ง",
-          exercises: ex(["gym_squat_legpress", "gym_rdl_hipthrust", "gym_core_cable", "gym_incline_walk"])
+          exercises: ex(["gym_squat_legpress", "gym_rdl_hipthrust", "gym_leg_curl_calf", "gym_core_cable"])
         },
         {
           day: dayNames[2], shortFocus: "พักฟื้น", isRest: true,
@@ -839,12 +895,12 @@ function generateWeeklyWorkouts() {
           exercises: []
         },
         {
-          day: dayNames[3], shortFocus: "ช่วงบน + เดินชัน", isRest: false,
-          title: "Upper Shape & Fat Burn (อกบน-หลังหนา-คาร์ดิโอ)",
-          duration: isPro ? "40 นาที" : "35 นาที",
+          day: dayNames[3], shortFocus: "อกบน + หลังหนา + เดินชัน", isRest: false,
+          title: "Upper Body B — อกบน หลังกลาง ไหล่หลัง & เบิร์นไขมัน",
+          duration: isPro ? "42 นาที" : "36 นาที",
           estBurn: "290–360 kcal",
           warmup: "แกว่งแขน + วอร์มเคเบิลน้ำหนักเบา 15 ครั้ง",
-          exercises: ex(["gym_incline_db_press", "gym_seated_row", "gym_cable_fly_shoulder", "gym_incline_walk"])
+          exercises: ex(["gym_incline_db_press", "gym_seated_row", "gym_cable_fly_shoulder", "home_oblique_twist", "gym_incline_walk"])
         },
         {
           day: dayNames[4], shortFocus: "พักกล้ามเนื้อ", isRest: true,
@@ -856,7 +912,7 @@ function generateWeeklyWorkouts() {
         },
         {
           day: dayNames[5], shortFocus: "Full Body ยิม", isRest: false,
-          title: "Saturday Total Body & Core (จัดเต็มวันหยุด)",
+          title: "Saturday Total Body & Core (จัดเต็มครบทุกมัด)",
           duration: isPro ? "45 นาที" : "40 นาที",
           estBurn: "340–420 kcal",
           warmup: "เดินชันเบาๆ 4 นาที + ยืดสะโพกและหัวไหล่",
@@ -873,32 +929,32 @@ function generateWeeklyWorkouts() {
       ];
     }
   } else {
-    // FLEXIBLE SCHEDULE: 5 dedicated split days (50-65 min) + 2 recovery days
+    // FLEXIBLE SCHEDULE: 5 dedicated split days (50-65 min) hitting 100% of all 20 sub-regions
     if (isHome) {
       return [
         {
-          day: dayNames[0], shortFocus: "ดัน (อก-ไหล่-หลังแขน)", isRest: false,
-          title: "Push Day — อก ไหล่ หลังแขน (ที่บ้าน)",
-          duration: isPro ? "50 นาที" : "45 นาที",
-          estBurn: "310–380 kcal",
+          day: dayNames[0], shortFocus: "Push (อกบน-กลาง-ล่าง-ไหล่)", isRest: false,
+          title: "Push Complete — อกบน อกกลาง อกล่าง ไหล่ & หลังแขน",
+          duration: isPro ? "52 นาที" : "45 นาที",
+          estBurn: "320–390 kcal",
           warmup: `หมุนไหล่ วิดพื้นช้าๆ กับผนัง 15 ครั้ง ยืดข้อมือ 3 นาที${customNote}`,
-          exercises: homeEx(["chest", "shoulder", "lateral", "arms", "core"])
+          exercises: homeEx(["chest", "upper_chest", "lower_chest", "shoulder", "lateral", "arms"])
         },
         {
-          day: dayNames[1], shortFocus: "ขา & ปั้นก้น", isRest: false,
-          title: "Lower Body & Glutes — ปั้นขา-ก้นเน้นๆ",
+          day: dayNames[1], shortFocus: "ขา + ก้น + น่อง", isRest: false,
+          title: "Lower Body Complete — ต้นขาหน้า-หลัง ก้น & น่อง",
           duration: isPro ? "55 นาที" : "45 นาที",
-          estBurn: "350–430 kcal",
+          estBurn: "360–440 kcal",
           warmup: `เดินย่ำอยู่กับที่ 2 นาที + สควอทช้าๆ 15 ครั้ง + เปิดสะโพก${customNote}`,
-          exercises: homeEx(["squat", "hinge", "lunge", "glute", "core2"])
+          exercises: homeEx(["squat", "hinge", "lunge", "glute", "calves"])
         },
         {
-          day: dayNames[2], shortFocus: "ดึง (หลัง-ไหล่-แกนกลาง)", isRest: false,
-          title: "Pull & Posture — หลังกระชับแก้หลังค่อม",
+          day: dayNames[2], shortFocus: "Pull (หลัง 4 ส่วน + แขน)", isRest: false,
+          title: "Pull Complete — ปีกหลัง หลังกลาง ไหล่หลัง บ่า & ท่อนแขน",
           duration: isPro ? "50 นาที" : "45 นาที",
-          estBurn: "290–350 kcal",
+          estBurn: "300–360 kcal",
           warmup: `ยืดสะบัก Cat-Cow 10 ครั้ง + หมุนหัวไหล่ไปด้านหลัง${customNote}`,
-          exercises: homeEx(["back", "back2", "lateral", "core", "cardio2"])
+          exercises: homeEx(["back", "back2", "rear_delt", "traps_forearm", "core"])
         },
         {
           day: dayNames[3], shortFocus: "พักฟื้น & เดิน", isRest: true,
@@ -911,22 +967,22 @@ function generateWeeklyWorkouts() {
           exercises: eqSet.has("treadmill") ? homeEx(["cardio"]) : []
         },
         {
-          day: dayNames[4], shortFocus: "HIIT & ซิกแพค", isRest: false,
-          title: "Conditioning & Abs — เบิร์นไขมัน + ปั้นหน้าท้อง",
+          day: dayNames[4], shortFocus: "HIIT & หน้าท้อง 3 ส่วน", isRest: false,
+          title: "Conditioning & Abs Complete — ท้องบน ท้องล่าง เอวข้าง & เบิร์น",
           duration: isPro ? "45 นาที" : "35 นาที",
           estBurn: "360–450 kcal",
           warmup: `Jumping Jacks 1 นาที + High Knees เบาๆ 1 นาที${customNote}`,
-          exercises: homeEx(["cardio", "cardio2", "squat", "core", "core2"])
+          exercises: homeEx(["cardio", "cardio2", "core", "core2", "obliques"])
         },
         {
-          day: dayNames[5], shortFocus: isFemaleGlute ? "ปั้นก้นรอบ 2" : "Full Body ปั้นทรง", isRest: false,
-          title: isFemaleGlute ? "Glute & Hourglass Finisher" : "Athletic Full Body Volume",
+          day: dayNames[5], shortFocus: isFemaleGlute ? "ปั้นก้น + ไหล่รอบ 2" : "Full Body ปั้นทรง", isRest: false,
+          title: isFemaleGlute ? "Glute, Hourglass & Upper Sculpt" : "Athletic Full Body Volume",
           duration: isPro ? "55 นาที" : "45 นาที",
           estBurn: "340–420 kcal",
           warmup: `วอร์มอัพข้อต่อทั่วร่าง 5 นาที${customNote}`,
           exercises: isFemaleGlute
-            ? homeEx(["glute", "lunge", "hinge", "lateral", "core2"])
-            : homeEx(["squat", "chest", "back", "shoulder", "arms"])
+            ? homeEx(["glute", "lunge", "hinge", "calves", "lateral", "obliques"])
+            : homeEx(["squat", "upper_chest", "back", "rear_delt", "arms"])
         },
         {
           day: dayNames[6], shortFocus: "พักผ่อนเต็มที่", isRest: true,
@@ -938,31 +994,31 @@ function generateWeeklyWorkouts() {
         }
       ];
     } else {
-      // FLEXIBLE + GYM: Classic 5-day Upper/Lower/PPL Hybrid (55-70 min)
+      // FLEXIBLE + GYM: Complete 5-day Split covering all 20 sub-regions
       return [
         {
-          day: dayNames[0], shortFocus: "Push (อก-ไหล่-หลังแขน)", isRest: false,
-          title: "Push Day — ปั้นอก ไหล่กลม และหลังแขน",
+          day: dayNames[0], shortFocus: "Push (อกบน-กลาง-ล่าง)", isRest: false,
+          title: "Push Complete — อกกลาง อกบน อกล่าง ไหล่ & หลังแขน",
           duration: isPro ? "65 นาที" : "55 นาที",
-          estBurn: "360–440 kcal",
+          estBurn: "370–450 kcal",
           warmup: "ลู่วิ่งเบาๆ 5 นาที + หมุนข้อไหล่เคเบิลน้ำหนักเบา 2 เซ็ต",
-          exercises: ex(["gym_bench_press", "gym_incline_db_press", "gym_cable_fly_shoulder", "gym_arms_superset", "gym_core_cable"])
+          exercises: ex(["gym_bench_press", "gym_incline_db_press", "gym_lower_chest_dip", "gym_cable_fly_shoulder", "gym_arms_superset"])
         },
         {
-          day: dayNames[1], shortFocus: "Pull (หลัง-แขนหน้า)", isRest: false,
-          title: "Pull Day — สร้างปีกหลัง V-Taper & แขนกระชับ",
+          day: dayNames[1], shortFocus: "Pull (หลัง 4 ส่วน + แขน)", isRest: false,
+          title: "Pull Complete — ปีกหลัง หลังกลาง ไหล่หลัง บ่า & แขนหน้า",
           duration: isPro ? "60 นาที" : "50 นาที",
-          estBurn: "340–420 kcal",
+          estBurn: "350–430 kcal",
           warmup: "Rowing Machine หรือเดินเบา 5 นาที + Face Pull น้ำหนักเบา 15 ครั้ง",
           exercises: ex(["gym_lat_pulldown", "gym_seated_row", "gym_cable_fly_shoulder", "gym_arms_superset", "gym_incline_walk"])
         },
         {
-          day: dayNames[2], shortFocus: "Legs & Glutes", isRest: false,
-          title: "Leg & Glute Power — ปั้นก้นกลม ขาแข็งแรง",
+          day: dayNames[2], shortFocus: "Legs + ก้น + น่อง", isRest: false,
+          title: "Leg, Glute & Calf Power — ขาหน้า ขาหลัง ก้น & น่องครบ",
           duration: isPro ? "65 นาที" : "55 นาที",
           estBurn: "420–520 kcal",
           warmup: "ปั่นจักรยานเบา 5 นาที + ยืดสะโพกและข้อเท้า + วอร์มสควอทบาร์เปล่า",
-          exercises: ex(["gym_squat_legpress", "gym_rdl_hipthrust", "home_lunge", "gym_core_cable"])
+          exercises: ex(["gym_squat_legpress", "gym_rdl_hipthrust", "gym_leg_curl_calf", "gym_core_cable", "home_oblique_twist"])
         },
         {
           day: dayNames[3], shortFocus: "พักฟื้น / Zone 2", isRest: true,
@@ -973,20 +1029,20 @@ function generateWeeklyWorkouts() {
           exercises: isFatLoss ? ex(["gym_incline_walk"]) : []
         },
         {
-          day: dayNames[4], shortFocus: "Upper ปั้นทรง", isRest: false,
-          title: "Upper Hypertrophy — เก็บรายละเอียดอกบน-หลัง-ไหล่",
+          day: dayNames[4], shortFocus: "Upper เก็บรายละเอียด", isRest: false,
+          title: "Upper Hypertrophy — เก็บงานอกบน-ล่าง หลัง ไหล่ 3 ด้าน",
           duration: isPro ? "60 นาที" : "50 นาที",
           estBurn: "350–430 kcal",
           warmup: "วอร์มไหล่ 3 นาที + วอร์มเซ็ตแรก 50%",
-          exercises: ex(["gym_incline_db_press", "gym_lat_pulldown", "gym_seated_row", "gym_cable_fly_shoulder", "gym_arms_superset"])
+          exercises: ex(["gym_incline_db_press", "gym_lower_chest_dip", "gym_lat_pulldown", "gym_seated_row", "gym_cable_fly_shoulder"])
         },
         {
-          day: dayNames[5], shortFocus: isFemaleGlute ? "Glute Focus 2" : "Lower & คาร์ดิโอ", isRest: false,
-          title: isFemaleGlute ? "Glute & Core Focus + เดินชันเบิร์น" : "Lower Conditioning & Abs",
+          day: dayNames[5], shortFocus: isFemaleGlute ? "Glute & น่อง รอบ 2" : "Lower & ท้องครบส่วน", isRest: false,
+          title: isFemaleGlute ? "Glute, Hamstrings, Calves & Abs" : "Lower Conditioning, Calves & Core",
           duration: isPro ? "60 นาที" : "50 นาที",
           estBurn: "400–490 kcal",
           warmup: "เดินวอร์ม 5 นาที + Glute Activation 15 ครั้ง",
-          exercises: ex(["gym_rdl_hipthrust", "gym_squat_legpress", "gym_core_cable", "gym_incline_walk"])
+          exercises: ex(["gym_rdl_hipthrust", "gym_squat_legpress", "gym_leg_curl_calf", "gym_core_cable", "gym_incline_walk"])
         },
         {
           day: dayNames[6], shortFocus: "พักผ่อน", isRest: true,
@@ -1548,13 +1604,19 @@ function buildDailyTimelineSteps(dayObj, shift, plan) {
   const dayIdx = dayObj.dayIdx;
   const modePool = MEALS_DB[state.mealMode] || MEALS_DB.busy;
   const pickMeal = (slotKey) => {
-    const arr = modePool[slotKey];
+    const arr = modePool[slotKey] || modePool.lunch;
+    if (state.pinnedMeals && state.pinnedMeals[slotKey]) {
+      const idx = (state.mealIndices[slotKey] || 0) % arr.length;
+      return arr[idx];
+    }
     return arr[dayIdx % arr.length];
   };
 
   const bf = pickMeal("breakfast");
   const ln = pickMeal("lunch");
-  const sn = pickMeal("snack");
+  const pre = pickMeal("pre_workout");
+  const post = pickMeal("post_workout");
+  const sn = post; // alias for bridge/snack uses
   const dn = pickMeal("dinner");
 
   const weekWorkouts = generateWeeklyWorkouts();
@@ -2049,8 +2111,119 @@ function renderDailyTimelineOnly(activeDayObj, activeShift, plan, todayIso) {
 }
 
 /* ================= WORKOUT TAB RENDER ================= */
+let selectedAnatomyGroupId = null;
+
+function renderMuscleAnatomyMap(days, plan) {
+  const card = document.getElementById("muscleAnatomyCard");
+  if (!card || typeof MUSCLE_ANATOMY_MAP === "undefined") return;
+
+  const isHome = state.location === "home";
+  const weekExIds = new Set();
+  days.forEach((d) => (d.exercises || []).forEach((e) => weekExIds.add(e.id)));
+
+  let totalZones = 0;
+  let coveredZones = 0;
+
+  const groupStates = MUSCLE_ANATOMY_MAP.map((grp) => {
+    const zoneStates = grp.zones.map((z) => {
+      totalZones++;
+      const allIds = [...(z.homeIds || []), ...(z.gymIds || [])];
+      const hit = allIds.some((id) => weekExIds.has(id));
+      if (hit) coveredZones++;
+      const locIds = isHome ? z.homeIds : z.gymIds;
+      return { ...z, hit, exIds: locIds && locIds.length ? locIds : allIds };
+    });
+    return { ...grp, zoneStates };
+  });
+
+  const activeGroup = groupStates.find((g) => g.id === selectedAnatomyGroupId) || null;
+  const pct = Math.round((coveredZones / Math.max(1, totalZones)) * 100);
+
+  let drawerHtml = "";
+  if (activeGroup) {
+    drawerHtml = `
+      <div class="anatomy-explorer-drawer">
+        <div class="card-header-inline" style="margin-bottom:6px;">
+          <div>
+            <strong>${activeGroup.icon} เจาะลึกท่าเล่น ${activeGroup.name} (${isHome ? "ที่บ้าน" : "ที่ยิม"})</strong>
+            <p class="muted small">แบ่งครบทั้ง ${activeGroup.countLabel} — คลิกดูภาพเคลื่อนไหว วิธีเล่น หรือคลิป YouTube ได้ทันที</p>
+          </div>
+          <button type="button" class="link-btn" id="closeAnatomyDrawerBtn">ปิดดูย่อ ✕</button>
+        </div>
+        <div class="anatomy-drawer-list">
+          ${activeGroup.zoneStates.map((z) => {
+            const exObj = EXERCISES[z.exIds[0]];
+            if (!exObj) return "";
+            const load = getRecommendedLoad(exObj, plan);
+            const vid = getExerciseVideoLinks(exObj);
+            return `
+              <div class="anatomy-ex-mini">
+                <div>
+                  <span class="badge ${z.hit ? "badge--emerald" : "badge--blue"}" style="margin-bottom:4px;">${z.hit ? "✅ มีในตารางสัปดาห์นี้" : "เสริมเพิ่มได้"} • ${z.label}</span>
+                  <div style="font-weight:700;font-size:0.88rem;">${escapeHtml(exObj.nameTh)}</div>
+                  <div class="muted" style="font-size:0.76rem;">⚖️ ${load.short} • ${exObj.equipment}</div>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:5px;flex-shrink:0;">
+                  <button type="button" class="btn btn-outline btn-sm" data-anatomy-modal="${exObj.id}">🖼️ ดูท่า</button>
+                  <a href="${vid.thUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-video-outline btn-sm">▶️ คลิป</a>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  card.innerHTML = `
+    <div class="card-header-inline" style="margin-bottom:4px;">
+      <div>
+        <span class="step-badge">🗺️ FULL-BODY ANATOMY AUDIT</span>
+        <h3>แผนที่กล้ามเนื้อทั่วร่างกายครบ 6 กลุ่มหลัก (${totalZones} ส่วนย่อย)</h3>
+        <p class="muted small">คลิกที่แต่ละส่วน (เช่น หน้าอก บน-กลาง-ล่าง / หลัง 4 ส่วน / ขา-น่อง) เพื่อดูท่าเล่นเฉพาะจุดได้ทันที</p>
+      </div>
+      <span class="badge badge--emerald num">✅ ตารางสัปดาห์นี้ครอบคลุม ${coveredZones} / ${totalZones} จุด (${pct}%)</span>
+    </div>
+    <div class="anatomy-grid">
+      ${groupStates.map((g) => `
+        <button type="button" class="anatomy-group-card ${selectedAnatomyGroupId === g.id ? "active" : ""}" data-anatomy-group="${g.id}">
+          <div class="anatomy-group-head">
+            <span class="anatomy-group-title">${g.icon} ${g.name}</span>
+            <span class="muted" style="font-size:0.72rem;font-weight:600;">${g.countLabel}</span>
+          </div>
+          <div class="anatomy-zones-wrap">
+            ${g.zoneStates.map((z) => `<span class="zone-pill ${z.hit ? "" : "zone-pill--miss"}">${z.hit ? "✓ " : ""}${z.label}</span>`).join("")}
+          </div>
+        </button>
+      `).join("")}
+    </div>
+    ${drawerHtml}
+  `;
+
+  card.querySelectorAll("[data-anatomy-group]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.anatomyGroup;
+      selectedAnatomyGroupId = selectedAnatomyGroupId === id ? null : id;
+      renderMuscleAnatomyMap(days, plan);
+    });
+  });
+
+  const closeBtn = document.getElementById("closeAnatomyDrawerBtn");
+  if (closeBtn) {
+    closeBtn.addEventListener("click", () => {
+      selectedAnatomyGroupId = null;
+      renderMuscleAnatomyMap(days, plan);
+    });
+  }
+
+  card.querySelectorAll("[data-anatomy-modal]").forEach((btn) => {
+    btn.addEventListener("click", () => openExerciseModal(btn.dataset.anatomyModal));
+  });
+}
+
 function renderWorkoutTab(plan) {
   const days = generateWeeklyWorkouts();
+  renderMuscleAnatomyMap(days, plan);
   if (state.selectedDayIdx < 0 || state.selectedDayIdx >= days.length) {
     state.selectedDayIdx = 0;
   }
@@ -2513,23 +2686,24 @@ function renderNutritionTab(plan) {
   document.getElementById("waterStatusText").textContent =
     `ดื่มแล้ว ${state.waterCount} / ${totalGlasses} แก้ว (${drunkLiters} ลิตร)`;
 
-  // Select 4 daily meals from active mode and scale smoothly to user's calorie target
+  // Select 5 daily meals (Breakfast, Lunch, Pre-Workout, Post-Workout, Dinner)
   const modePool = MEALS_DB[state.mealMode] || MEALS_DB.busy;
   const slots = [
-    { key: "breakfast", label: "มื้อเช้า (07:30 – 09:00)", icon: "🌅" },
-    { key: "lunch", label: "มื้อกลางวัน (12:00 – 13:30)", icon: "☀️" },
-    { key: "snack", label: "ของว่าง / ก่อน-หลังฝึก (15:30 – 17:00)", icon: "⚡" },
-    { key: "dinner", label: "มื้อเย็น (18:30 – 20:00)", icon: "🌙" }
+    { key: "breakfast", label: "มื้อเช้า (07:00 – 09:00)", icon: "🌅", slotClass: "", repeatTag: "✅ กินซ้ำทุกวันได้", repeatBadgeClass: "badge--emerald" },
+    { key: "lunch", label: "มื้อเที่ยง (12:00 – 13:30)", icon: "☀️", slotClass: "", repeatTag: "🔄 ควรสลับเมนู", repeatBadgeClass: "badge--blue" },
+    { key: "pre_workout", label: "ก่อนออกกำลังกาย (20–60 นาทีก่อนฝึก)", icon: "🍌", slotClass: "meal-slot--pre", repeatTag: "✅ กินซ้ำทุกวันได้", repeatBadgeClass: "badge--emerald" },
+    { key: "post_workout", label: "หลังออกกำลังกาย (ภายใน 30–60 นาที)", icon: "💪", slotClass: "meal-slot--post", repeatTag: "✅ กินซ้ำทุกวันได้", repeatBadgeClass: "badge--emerald" },
+    { key: "dinner", label: "มื้อเย็น (18:30 – 20:00)", icon: "🌙", slotClass: "meal-slot--dinner", repeatTag: "🔄 ควรสลับเมนู", repeatBadgeClass: "badge--blue" }
   ];
 
   const pickedBase = slots.map((s) => {
     const custom = state.customMeals && state.customMeals[s.key];
+    const list = modePool[s.key] || [];
+    const curIdx = (state.mealIndices[s.key] || 0) % Math.max(1, list.length);
     if (custom) {
-      return { ...s, meal: custom, isCustom: true };
+      return { ...s, meal: custom, isCustom: true, totalChoices: list.length, curNum: curIdx + 1 };
     }
-    const list = modePool[s.key];
-    const idx = (state.mealIndices[s.key] || 0) % list.length;
-    return { ...s, meal: list[idx], isCustom: false };
+    return { ...s, meal: list[curIdx], isCustom: false, totalChoices: list.length, curNum: curIdx + 1 };
   });
 
   const nonCustomSum = pickedBase
@@ -2558,17 +2732,24 @@ function renderNutritionTab(plan) {
     const c = Math.round(item.meal.c * mult);
     const f = Math.round(item.meal.f * mult);
     sumKcal += kcal; sumP += p; sumC += c; sumF += f;
+    const isPinned = Boolean(state.pinnedMeals && state.pinnedMeals[item.key]);
 
     return `
-      <div class="meal-card ${item.isCustom ? "meal-card--custom" : ""}">
+      <div class="meal-card ${item.isCustom ? "meal-card--custom" : ""} ${isPinned ? "meal-card--pinned" : ""}">
         <div class="meal-card-top">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span class="meal-slot">${item.icon} ${item.label}</span>
-            ${item.isCustom ? `<span class="badge badge--emerald">🍱 จากโรงอาหารวันนี้</span>` : ""}
+            <span class="meal-slot ${item.slotClass}">${item.icon} ${item.label}</span>
+            <span class="badge ${item.repeatBadgeClass}">${item.repeatTag}</span>
+            ${item.isCustom ? `<span class="badge badge--emerald">🍱 จากโรงอาหาร</span>` : ""}
           </div>
-          <button type="button" class="btn btn-outline btn-sm" data-swap="${item.key}">
-            ${item.isCustom ? "↩️ กลับเมนูแนะนำ" : "🔄 สลับเมนู"}
-          </button>
+          <div class="meal-card-controls">
+            <button type="button" class="btn btn-pin btn-sm ${isPinned ? "active" : ""}" data-pin-meal="${item.key}" title="ล็อกเมนูนี้ไว้กินซ้ำทุกวัน (จะไม่เปลี่ยนตอนกดสุ่มชุดใหม่)">
+              ${isPinned ? "📌 ล็อกไว้แล้ว" : "📌 ล็อกกินซ้ำ"}
+            </button>
+            <button type="button" class="btn btn-outline btn-sm" data-swap="${item.key}">
+              ${item.isCustom ? "↩️ กลับเมนูแนะนำ" : `🔄 สลับเมนู (${item.curNum}/${item.totalChoices})`}
+            </button>
+          </div>
         </div>
         <div class="meal-name">${escapeHtml(item.meal.name)}</div>
         <p class="meal-desc">${escapeHtml(item.meal.desc)}</p>
@@ -2583,6 +2764,23 @@ function renderNutritionTab(plan) {
     `;
   }).join("");
 
+  mealsGrid.querySelectorAll("[data-pin-meal]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const slot = btn.dataset.pinMeal;
+      state.pinnedMeals = state.pinnedMeals || {};
+      state.pinnedMeals[slot] = !state.pinnedMeals[slot];
+      const nowPlan = calculatePlan();
+      renderNutritionTab(nowPlan);
+      renderDailyScheduleTab(nowPlan);
+      saveState();
+      showToast(
+        state.pinnedMeals[slot]
+          ? "📌 ล็อกเมนูนี้ไว้กินซ้ำทุกวันแล้ว (กดสุ่มใหม่จะไม่เปลี่ยนมื้อนี้)"
+          : "ปลดล็อกเมนูแล้ว สามารถสุ่มเปลี่ยนได้ตามปกติ"
+      );
+    });
+  });
+
   mealsGrid.querySelectorAll("[data-swap]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const slot = btn.dataset.swap;
@@ -2591,9 +2789,11 @@ function renderNutritionTab(plan) {
         showToast("กลับไปใช้เมนูแนะนำประจำวันแล้ว");
       } else {
         state.mealIndices[slot] = (state.mealIndices[slot] || 0) + 1;
-        showToast("สลับเมนูเรียบร้อยแล้ว");
+        showToast("สลับเมนูใหม่เรียบร้อยแล้ว");
       }
-      renderNutritionTab(calculatePlan());
+      const nowPlan = calculatePlan();
+      renderNutritionTab(nowPlan);
+      renderDailyScheduleTab(nowPlan);
       saveState();
     });
   });
@@ -2605,13 +2805,15 @@ function renderNutritionTab(plan) {
   }
   const canteenSlotEl = document.getElementById("canteenMealSlot");
   if (canteenSlotEl) {
-    canteenSlotEl.value = state.canteenSlot || "lunch";
+    const validSlots = ["breakfast", "lunch", "pre_workout", "post_workout", "dinner"];
+    if (!validSlots.includes(state.canteenSlot)) state.canteenSlot = "lunch";
+    canteenSlotEl.value = state.canteenSlot;
   }
   renderCanteenResults(plan);
 
   document.getElementById("mealTotalCompare").innerHTML = `
     <div>
-      <strong>รวมเมนู 4 มื้อวันนี้:</strong>
+      <strong>รวมเมนู 5 มื้อวันนี้:</strong>
       <span class="num">${formatNum(sumKcal)} kcal</span>
       <span class="muted">(P ${sumP}g • C ${sumC}g • F ${sumF}g)</span>
     </div>
@@ -2958,9 +3160,9 @@ function estimateThaiDish(rawName, style) {
 
 function scoreDishForPlan(dish, plan, slot, style) {
   const isTrayMode = style === "tray";
-  const slotRatios = { breakfast: 0.24, lunch: 0.32, snack: 0.14, dinner: 0.28 };
-  const fullMealBudget = Math.round(plan.targetCalories * (slotRatios[slot] || 0.3));
-  const budgetProtein = Math.round(plan.proteinG * (slotRatios[slot] || 0.3));
+  const slotRatios = { breakfast: 0.22, lunch: 0.30, pre_workout: 0.10, post_workout: 0.13, dinner: 0.25 };
+  const fullMealBudget = Math.round(plan.targetCalories * (slotRatios[slot] || 0.28));
+  const budgetProtein = Math.round(plan.proteinG * (slotRatios[slot] || 0.28));
 
   // For individual tray dish (1 of 2 side dishes on rice), compare against ~1/2 of the non-rice budget
   const dishBudget = dish.isTrayPortion
@@ -3073,8 +3275,9 @@ function renderCanteenResults(plan) {
   const isTray = style === "tray";
   const slotNames = {
     breakfast: "มื้อเช้า",
-    lunch: "มื้อกลางวัน",
-    snack: "ของว่าง / บ่าย",
+    lunch: "มื้อเที่ยง",
+    pre_workout: "ก่อนออกกำลังกาย",
+    post_workout: "หลังออกกำลังกาย",
     dinner: "มื้อเย็น"
   };
 
@@ -3965,12 +4168,22 @@ function bindEvents() {
     });
   });
   document.getElementById("shuffleMealsBtn").addEventListener("click", () => {
-    ["breakfast", "lunch", "snack", "dinner"].forEach((slot) => {
+    const slots = ["breakfast", "lunch", "pre_workout", "post_workout", "dinner"];
+    let changedCount = 0;
+    slots.forEach((slot) => {
+      if (state.pinnedMeals && state.pinnedMeals[slot]) return; // keep pinned daily-repeat meals!
       state.mealIndices[slot] = (state.mealIndices[slot] || 0) + 1;
+      changedCount++;
     });
-    renderNutritionTab(calculatePlan());
+    const nowPlan = calculatePlan();
+    renderNutritionTab(nowPlan);
+    renderDailyScheduleTab(nowPlan);
     saveState();
-    showToast("สุ่มชุดเมนูใหม่เรียบร้อย");
+    showToast(
+      changedCount === 0
+        ? "ทุกมื้อถูกล็อกกินซ้ำไว้อยู่ — ปลดล็อกมื้อที่อยากเปลี่ยนก่อนนะครับ"
+        : `สุ่มชุดเมนูใหม่ ${changedCount} มื้อแล้ว (คงมื้อที่ล็อกกินซ้ำไว้ให้เดิม)`
+    );
   });
   document.getElementById("resetWaterBtn").addEventListener("click", () => {
     state.waterCount = 0;
@@ -4037,7 +4250,7 @@ function bindEvents() {
         state.canteenSlot = "lunch";
       } else if (presetKey === "cafe") {
         state.canteenStyle = "ordered";
-        state.canteenSlot = "snack";
+        state.canteenSlot = "pre_workout";
       } else {
         state.canteenStyle = "ordered";
         state.canteenSlot = "lunch";

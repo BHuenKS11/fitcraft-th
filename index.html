@@ -434,6 +434,11 @@
           </div>
         </div>
 
+        <!-- Full-Body Muscle Anatomy Coverage Map (6 Major Groups, 20 Sub-Regions) -->
+        <div class="card anatomy-card" id="muscleAnatomyCard">
+          <!-- Populated dynamically by app.js -->
+        </div>
+
         <!-- Weekly Day Strip -->
         <div class="day-strip" id="workoutDayStrip">
           <!-- Populated dynamically for Mon-Sun -->
@@ -596,8 +601,9 @@
               <label for="canteenMealSlot" class="muted small">สำหรับ:</label>
               <select id="canteenMealSlot" class="select-input select-input--compact">
                 <option value="breakfast">🌅 มื้อเช้า</option>
-                <option value="lunch" selected>☀️ มื้อกลางวัน</option>
-                <option value="snack">⚡ ของว่าง / บ่าย</option>
+                <option value="lunch" selected>☀️ มื้อเที่ยง</option>
+                <option value="pre_workout">🍌 ก่อนออกกำลังกาย</option>
+                <option value="post_workout">💪 หลังออกกำลังกาย</option>
                 <option value="dinner">🌙 มื้อเย็น</option>
               </select>
             </div>
@@ -631,7 +637,19 @@
           </div>
         </div>
 
-        <!-- 4 Daily Meal Cards -->
+        <!-- Daily Repeat vs Rotate Guide Banner -->
+        <div class="repeat-guide-strip">
+          <div class="repeat-guide-item repeat-guide-item--ok">
+            <strong>✅ มื้อที่กินซ้ำทุกวันได้ (แนะนำกด "📌 ล็อกไว้"):</strong>
+            <span><strong>มื้อเช้า + ก่อนออกกำลังกาย + หลังออกกำลังกาย</strong> — โครงสร้างสารอาหารคงที่ ประหยัดเวลาคิด คุมแคลอรี่เป๊ะที่สุด (กดสุ่มเมนูใหม่จะไม่เปลี่ยนมื้อที่ล็อกไว้)</span>
+          </div>
+          <div class="repeat-guide-item repeat-guide-item--rotate">
+            <strong>🔄 มื้อที่ควรสลับเมนูเรื่อยๆ:</strong>
+            <span><strong>มื้อเที่ยง + มื้อเย็น</strong> — สลับโปรตีน (ไก่/ปลา/หมูสันใน/กุ้ง/ไข่) และผักหลากสี เพื่อให้ได้วิตามินครบและไม่เบื่อจนตบะแตก</span>
+          </div>
+        </div>
+
+        <!-- 5 Daily Meal Cards: Breakfast, Lunch, Pre-Workout, Post-Workout, Dinner -->
         <div class="meals-grid" id="mealsGrid">
           <!-- Populated dynamically -->
         </div>
