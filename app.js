@@ -32,7 +32,8 @@ const DEFAULT_STATE = {
   workoutHistory: [],     // [{ id, date, dayLabel, title, completedCount, totalCount, location, level, note }]
   dailyWeekOffset: 0,     // 0 = current real week (Mon-Sun)
   selectedCalendarDate: null, // "YYYY-MM-DD"
-  dayShifts: {},          // { "YYYY-MM-DD": "normal" | "ot" | "dayoff" }
+  dayShifts: {},          // { "YYYY-MM-DD": "normal" | "ot" | "dayoff" | "custom" }
+  customTimes: {},        // { "YYYY-MM-DD": { wake, lunch, workEnd, workout, sleep } }
   dailyChecks: {},        // { "YYYY-MM-DD_stepKey": true }
   checkins: []            // [{ id, date, weight, waist?, note }]
 };
@@ -57,6 +58,7 @@ function loadState() {
       checkedExercises: { ...(parsed.checkedExercises || {}) },
       workoutHistory: Array.isArray(parsed.workoutHistory) ? parsed.workoutHistory : [],
       dayShifts: { ...(parsed.dayShifts || {}) },
+      customTimes: { ...(parsed.customTimes || {}) },
       dailyChecks: { ...(parsed.dailyChecks || {}) },
       homeEquipment: Array.isArray(parsed.homeEquipment) ? parsed.homeEquipment : [],
       customEquipment: Array.isArray(parsed.customEquipment) ? parsed.customEquipment : [],
@@ -195,6 +197,227 @@ function calculatePlan() {
     deltaKg, weeklyRate, weeks, paceText,
     physique, goalMeta
   };
+}
+
+/* ================= EXERCISE VISUAL DEMO (ANIMATED SVG) & VIDEO LINKS ================= */
+function getExerciseVideoLinks(ex) {
+  const cleanTh = ex.nameTh.replace(/\s*\([^)]*\)/g, "").trim();
+  const qTh = encodeURIComponent(`วิธีเล่น ${ex.nameEn} ${cleanTh} ท่าที่ถูกต้อง`);
+  const qEn = encodeURIComponent(`${ex.nameEn} proper form tutorial`);
+  return {
+    thUrl: `https://www.youtube.com/results?search_query=${qTh}`,
+    enUrl: `https://www.youtube.com/results?search_query=${qEn}`
+  };
+}
+
+function getExerciseDemoType(exId) {
+  const map = {
+    home_squat: "squat",
+    home_db_goblet_squat: "squat",
+    gym_squat_legpress: "squat",
+    home_pushup: "pushup",
+    home_band_chest: "pushup",
+    home_db_chest_press: "bench_press",
+    home_bench_db_press: "bench_press",
+    gym_bench_press: "bench_press",
+    gym_incline_db_press: "bench_press",
+    home_lunge: "lunge",
+    home_bulgarian_bench: "lunge",
+    home_glute_bridge: "glute_bridge",
+    home_band_glute: "glute_bridge",
+    gym_rdl_hipthrust: "glute_bridge",
+    home_row: "row",
+    home_band_row: "row",
+    gym_seated_row: "row",
+    home_superman: "row",
+    home_pullup: "pulldown",
+    gym_lat_pulldown: "pulldown",
+    home_shoulder_press: "shoulder_press",
+    home_lateral_raise: "lateral_raise",
+    gym_cable_fly_shoulder: "lateral_raise",
+    home_tricep_dip: "arms",
+    home_db_bicep_tricep: "arms",
+    gym_arms_superset: "arms",
+    home_rdl: "hinge",
+    home_kb_swing: "hinge",
+    home_plank: "plank",
+    home_ab_wheel: "plank",
+    home_bicycle_crunch: "crunch",
+    home_hanging_leg_raise: "crunch",
+    gym_core_cable: "crunch",
+    home_mountain_climber: "cardio",
+    home_burpee: "cardio",
+    home_cardio_machine: "cardio",
+    gym_incline_walk: "cardio"
+  };
+  return map[exId] || "squat";
+}
+
+function getExerciseDemoSvg(ex) {
+  const type = getExerciseDemoType(ex.id);
+  const floor = `<line x1="16" y1="102" x2="104" y2="102" stroke="#CBD5E1" stroke-width="3" stroke-linecap="round"/>`;
+
+  const templates = {
+    squat: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      ${floor}
+      <g class="anim-bob">
+        <circle cx="62" cy="24" r="8.5" fill="#0F172A"/>
+        <path d="M62 34 L54 62" stroke="#0F172A" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M60 40 L78 46" stroke="#334155" stroke-width="5" stroke-linecap="round"/>
+        <rect x="76" y="40" width="8" height="12" rx="2.5" fill="#EA580C"/>
+        <path d="M54 62 L72 74 L68 96" stroke="#059669" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="54" cy="62" r="5" fill="#10B981" opacity="0.45"/>
+      </g>
+      <path d="M26 42 V72 M21 66 L26 72 L31 66 M21 48 L26 42 L31 48" stroke="#059669" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`,
+
+    pushup: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      ${floor}
+      <g class="anim-bob">
+        <circle cx="88" cy="56" r="7.5" fill="#0F172A"/>
+        <path d="M80 62 L30 78" stroke="#0F172A" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M74 64 L78 88" stroke="#059669" stroke-width="5.5" stroke-linecap="round"/>
+        <circle cx="72" cy="66" r="6" fill="#10B981" opacity="0.45"/>
+      </g>
+      <path d="M88 26 V42 M83 37 L88 42 L93 37" stroke="#EA580C" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`,
+
+    bench_press: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      ${floor}
+      <rect x="24" y="76" width="66" height="8" rx="4" fill="#94A3B8"/>
+      <line x1="34" y1="84" x2="34" y2="100" stroke="#64748B" stroke-width="4" stroke-linecap="round"/>
+      <line x1="80" y1="84" x2="80" y2="100" stroke="#64748B" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="84" cy="66" r="7" fill="#0F172A"/>
+      <path d="M76 70 H42 L30 96" stroke="#0F172A" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+      <g class="anim-press">
+        <path d="M64 68 L64 40" stroke="#059669" stroke-width="5.5" stroke-linecap="round"/>
+        <line x1="48" y1="38" x2="80" y2="38" stroke="#0F172A" stroke-width="4" stroke-linecap="round"/>
+        <rect x="44" y="30" width="7" height="16" rx="2" fill="#EA580C"/>
+        <rect x="77" y="30" width="7" height="16" rx="2" fill="#EA580C"/>
+      </g>
+    </svg>`,
+
+    lunge: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      ${floor}
+      <g class="anim-bob">
+        <circle cx="60" cy="24" r="8" fill="#0F172A"/>
+        <path d="M60 33 V60" stroke="#0F172A" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M60 60 L78 72 L78 96" stroke="#059669" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M60 60 L44 78 L34 94" stroke="#334155" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="52" y="54" width="6" height="12" rx="2" fill="#EA580C"/>
+      </g>
+      <path d="M96 44 V70 M91 65 L96 70 L101 65 M91 49 L96 44 L101 49" stroke="#059669" stroke-width="2.2" stroke-linecap="round"/>
+    </svg>`,
+
+    glute_bridge: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      ${floor}
+      <circle cx="24" cy="88" r="7.5" fill="#0F172A"/>
+      <g class="anim-hip">
+        <path d="M32 90 L64 68 L84 74 L92 98" stroke="#059669" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="64" cy="68" r="7" fill="#EA580C" opacity="0.45"/>
+      </g>
+      <path d="M64 34 V54 M59 39 L64 34 L69 39" stroke="#059669" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`,
+
+    row: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      ${floor}
+      <circle cx="80" cy="36" r="8" fill="#0F172A"/>
+      <path d="M74 44 L48 64 L44 98 M48 64 L64 98" stroke="#0F172A" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+      <g class="anim-pull-x">
+        <path d="M68 48 L56 66 L74 74" stroke="#059669" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="70" y="68" width="12" height="10" rx="3" fill="#EA580C"/>
+      </g>
+      <path d="M40 42 H24 M29 37 L24 42 L29 47" stroke="#059669" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`,
+
+    pulldown: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      <line x1="20" y1="20" x2="100" y2="20" stroke="#475569" stroke-width="5" stroke-linecap="round"/>
+      <g class="anim-pull-down">
+        <circle cx="60" cy="48" r="8" fill="#0F172A"/>
+        <path d="M60 58 V88" stroke="#0F172A" stroke-width="7" stroke-linecap="round"/>
+        <path d="M36 22 L44 54 L60 60 L76 54 L84 22" stroke="#059669" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M54 88 L48 106 M66 88 L72 106" stroke="#334155" stroke-width="5" stroke-linecap="round"/>
+      </g>
+    </svg>`,
+
+    shoulder_press: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      ${floor}
+      <circle cx="60" cy="40" r="8" fill="#0F172A"/>
+      <path d="M60 49 V78 M60 78 L50 100 M60 78 L70 100" stroke="#0F172A" stroke-width="6" stroke-linecap="round"/>
+      <g class="anim-press">
+        <path d="M48 54 L36 30 M72 54 L84 30" stroke="#059669" stroke-width="5.5" stroke-linecap="round"/>
+        <rect x="28" y="24" width="16" height="7" rx="2.5" fill="#EA580C"/>
+        <rect x="76" y="24" width="16" height="7" rx="2.5" fill="#EA580C"/>
+      </g>
+    </svg>`,
+
+    lateral_raise: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      ${floor}
+      <circle cx="60" cy="28" r="8" fill="#0F172A"/>
+      <path d="M60 37 V74 M60 74 L50 100 M60 74 L70 100" stroke="#0F172A" stroke-width="6" stroke-linecap="round"/>
+      <g class="anim-lat-l">
+        <path d="M48 42 L42 68" stroke="#059669" stroke-width="5.5" stroke-linecap="round"/>
+        <rect x="37" y="65" width="9" height="6" rx="2" fill="#EA580C"/>
+      </g>
+      <g class="anim-lat-r">
+        <path d="M72 42 L78 68" stroke="#059669" stroke-width="5.5" stroke-linecap="round"/>
+        <rect x="74" y="65" width="9" height="6" rx="2" fill="#EA580C"/>
+      </g>
+    </svg>`,
+
+    arms: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      ${floor}
+      <circle cx="56" cy="26" r="8" fill="#0F172A"/>
+      <path d="M56 35 V74 M56 74 L48 100 M56 74 L66 100" stroke="#0F172A" stroke-width="6" stroke-linecap="round"/>
+      <path d="M62 40 L64 58" stroke="#059669" stroke-width="6" stroke-linecap="round"/>
+      <g class="anim-curl">
+        <path d="M64 58 L82 70" stroke="#059669" stroke-width="5.5" stroke-linecap="round"/>
+        <circle cx="85" cy="72" r="5.5" fill="#EA580C"/>
+      </g>
+    </svg>`,
+
+    hinge: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      ${floor}
+      <path d="M54 64 L58 100" stroke="#0F172A" stroke-width="6.5" stroke-linecap="round"/>
+      <g class="anim-swing">
+        <circle cx="76" cy="34" r="8" fill="#0F172A"/>
+        <path d="M54 64 L70 42" stroke="#059669" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M68 46 L86 64" stroke="#334155" stroke-width="5" stroke-linecap="round"/>
+        <circle cx="90" cy="68" r="7.5" fill="#EA580C"/>
+      </g>
+    </svg>`,
+
+    plank: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      ${floor}
+      <circle cx="90" cy="68" r="7.5" fill="#0F172A"/>
+      <path d="M82 74 L24 88" stroke="#0F172A" stroke-width="6.5" stroke-linecap="round"/>
+      <path d="M78 76 L76 96 L88 96" stroke="#334155" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <ellipse cx="56" cy="82" rx="14" ry="5" fill="#10B981" class="anim-pulse"/>
+    </svg>`,
+
+    crunch: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      ${floor}
+      <g class="anim-hip">
+        <circle cx="30" cy="72" r="7.5" fill="#0F172A"/>
+        <path d="M36 78 L58 92 L78 72 L94 80" stroke="#059669" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="58" cy="84" r="6" fill="#EA580C" opacity="0.5"/>
+      </g>
+    </svg>`,
+
+    cardio: `<svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      <line x1="18" y1="100" x2="104" y2="86" stroke="#94A3B8" stroke-width="5" stroke-linecap="round"/>
+      <g class="anim-stride">
+        <circle cx="64" cy="24" r="8" fill="#0F172A"/>
+        <path d="M62 34 L56 62" stroke="#0F172A" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M60 42 L78 48 M60 42 L44 52" stroke="#334155" stroke-width="5" stroke-linecap="round"/>
+        <path d="M56 62 L76 74 L82 90" stroke="#059669" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M56 62 L40 76 L32 92" stroke="#EA580C" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <path d="M22 40 H36 M18 52 H32" stroke="#10B981" stroke-width="2.6" stroke-linecap="round"/>
+    </svg>`
+  };
+
+  return templates[type] || templates.squat;
 }
 
 /* ================= PERSONALIZED WEIGHT / LOAD RECOMMENDER ================= */
@@ -1086,6 +1309,35 @@ function getRealWeekDates(weekOffset = 0) {
   return week;
 }
 
+const DEFAULT_CUSTOM_TIME = {
+  wake: "07:00",
+  lunch: "12:00",
+  workEnd: "18:00",
+  workout: "19:00",
+  sleep: "23:00"
+};
+
+function parseTimeToMin(hhmm, fallbackMin = 420) {
+  if (!hhmm || !hhmm.includes(":")) return fallbackMin;
+  const [h, m] = hhmm.split(":").map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return fallbackMin;
+  return clamp(h * 60 + m, 0, 1439);
+}
+
+function minToHHMM(totalMin) {
+  const wrapped = ((Math.round(totalMin) % 1440) + 1440) % 1440;
+  const h = String(Math.floor(wrapped / 60)).padStart(2, "0");
+  const m = String(wrapped % 60).padStart(2, "0");
+  return `${h}:${m}`;
+}
+
+function getCustomTimeForDate(isoStr) {
+  return {
+    ...DEFAULT_CUSTOM_TIME,
+    ...((state.customTimes && state.customTimes[isoStr]) || {})
+  };
+}
+
 function getShiftForDate(isoStr, dayIdx) {
   if (state.dayShifts && state.dayShifts[isoStr]) {
     return state.dayShifts[isoStr];
@@ -1100,7 +1352,196 @@ function updateLiveClockBanner() {
   const dowIdx = now.getDay() === 0 ? 6 : now.getDay() - 1;
   const hh = String(now.getHours()).padStart(2, "0");
   const mm = String(now.getMinutes()).padStart(2, "0");
-  el.textContent = `วันนี้: วัน${THAI_DAYS_FULL[dowIdx]}ที่ ${now.getDate()} ${THAI_MONTHS_FULL[now.getMonth()]} ${now.getFullYear() + 543} • เวลาปัจจุบัน ${hh}:${mm} น. (เลือกโหมดเลิก 17:00 หรือมี OT 20:00 รายวันได้)`;
+  el.textContent = `วันนี้: วัน${THAI_DAYS_FULL[dowIdx]}ที่ ${now.getDate()} ${THAI_MONTHS_FULL[now.getMonth()]} ${now.getFullYear() + 543} • เวลาปัจจุบัน ${hh}:${mm} น. (เลือกโหมดเลิก 17:00 / OT 20:00 / กำหนดเวลาเองรายวันได้)`;
+}
+
+function buildCustomTimelineSteps(dayObj, plan, meals, workoutDay, exPreview, postP) {
+  const { bf, ln, sn, dn } = meals;
+  const isRest = workoutDay.isRest;
+  const isBulk = state.goal === "build_muscle";
+  const ct = getCustomTimeForDate(dayObj.iso);
+
+  const wakeMin = parseTimeToMin(ct.wake, 420);
+  const lunchMin = parseTimeToMin(ct.lunch, 720);
+  const workEndMin = parseTimeToMin(ct.workEnd, 1080);
+  const workoutMin = parseTimeToMin(ct.workout, 1140);
+  const sleepMin = parseTimeToMin(ct.sleep, 1380);
+  const workoutDur = state.lifestyle === "flexible" ? 50 : 35;
+  const workoutEndMin = workoutMin + workoutDur;
+
+  const isMorningWorkout = workoutMin < lunchMin - 60;
+  const isLateWorkout = workoutEndMin >= 1230; // ends at/after 20:30
+  const hasLongGapBeforeWorkout = !isMorningWorkout && (workoutMin - lunchMin >= 330); // >= 5.5 hrs after lunch
+
+  const steps = [];
+
+  if (isMorningWorkout) {
+    // Morning workout flow: Pre-Workout -> Workout -> Post-Workout Breakfast -> Lunch -> Snack -> Dinner -> Sleep
+    const preStart = Math.max(0, workoutMin - 30);
+    steps.push({
+      key: "pre_workout",
+      time: `${minToHHMM(preStart)} – ${minToHHMM(workoutMin)}`,
+      startMin: preStart, endMin: workoutMin,
+      phase: "🍌 ตื่นนอน & ก่อนฝึก",
+      title: `ดื่มน้ำ 500 มล. + รองท้องก่อนฝึกเช้า: กล้วยหอม 1 ลูก / กาแฟดำไม่หวาน`,
+      body: "~100 kcal (คาร์บย่อยไว 25g ไขมัน 0g) — เติมแรงทันทีโดยไม่จุกท้องก่อนเล่นตอนเช้า",
+      tip: "ถ้าฝึกตอนเช้าภายใน 30 นาทีหลังตื่น ให้กินเบาๆ อย่างกล้วยหรือน้ำผึ้งแล้วค่อยกินมื้อเช้าจัดเต็มหลังเล่นเสร็จครับ",
+      isOtHighlight: false
+    });
+
+    steps.push({
+      key: "workout",
+      time: `${minToHHMM(workoutMin)} – ${minToHHMM(workoutEndMin)}`,
+      startMin: workoutMin, endMin: workoutEndMin,
+      phase: isRest ? "🧘 พักฟื้นตอนเช้า" : "🏋️ ออกกำลังกายตอนเช้า",
+      title: isRest ? `วันพักฟื้น: ${workoutDay.title}` : `${workoutDay.title} (${workoutDay.duration})`,
+      body: isRest ? workoutDay.warmup : `ท่าหลักวันนี้: ${exPreview || "ตามตาราง"} • เผาผลาญ ${workoutDay.estBurn}`,
+      tip: "ออกกำลังกายตอนเช้าก่อนทำงานช่วยกระตุ้นสมาธิและไม่เสี่ยงโดน OT ตอนเย็นมาตัดแผน!",
+      isWorkoutStep: true,
+      isOtHighlight: false
+    });
+
+    const postStart = workoutEndMin + 15;
+    steps.push({
+      key: "morning",
+      time: `${minToHHMM(postStart)} – ${minToHHMM(postStart + 45)}`,
+      startMin: postStart, endMin: postStart + 45,
+      phase: "💪 หลังฝึก + มื้อเช้า",
+      title: `มื้อเช้าฟื้นฟูกล้ามเนื้อ (Post-Workout): ${bf.name}`,
+      body: `${bf.desc} (~${bf.kcal} kcal • โปรตีน ${bf.p}g • เป้าหลังฝึก ${postP}g+) + น้ำเปล่า 500 มล.`,
+      tip: bf.tip,
+      isOtHighlight: false
+    });
+
+    steps.push({
+      key: "lunch",
+      time: `${minToHHMM(lunchMin)} – ${minToHHMM(lunchMin + 60)}`,
+      startMin: lunchMin, endMin: lunchMin + 60,
+      phase: "☀️ มื้อเที่ยง",
+      title: `มื้อกลางวัน: ${ln.name}`,
+      body: `${ln.desc} (~${ln.kcal} kcal • โปรตีน ${ln.p}g • คาร์บ ${ln.c}g)`,
+      tip: ln.tip,
+      isOtHighlight: false
+    });
+
+    const snackMin = Math.min(workEndMin - 60, lunchMin + 210);
+    if (snackMin > lunchMin + 90) {
+      steps.push({
+        key: "snack",
+        time: `${minToHHMM(snackMin)} – ${minToHHMM(snackMin + 30)}`,
+        startMin: snackMin, endMin: snackMin + 30,
+        phase: "⚡ ของว่างบ่าย",
+        title: `ของว่างคุมหิวก่อนเลิกงาน (${ct.workEnd}): ${sn.name}`,
+        body: `${sn.desc} (~${sn.kcal} kcal • โปรตีน ${sn.p}g)`,
+        tip: sn.tip,
+        isOtHighlight: false
+      });
+    }
+
+    const dinnerMin = Math.min(sleepMin - 150, Math.max(workEndMin + 30, 1080));
+    steps.push({
+      key: "dinner",
+      time: `${minToHHMM(dinnerMin)} – ${minToHHMM(dinnerMin + 45)}`,
+      startMin: dinnerMin, endMin: dinnerMin + 45,
+      phase: "🌙 มื้อเย็น",
+      title: `มื้อเย็นย่อยง่าย: ${dn.name}`,
+      body: `${dn.desc} (~${dn.kcal} kcal • โปรตีน ${dn.p}g)`,
+      tip: dn.tip,
+      isOtHighlight: false
+    });
+  } else {
+    // Afternoon / Evening / Late-night custom workout flow
+    steps.push({
+      key: "morning",
+      time: `${minToHHMM(wakeMin)} – ${minToHHMM(wakeMin + 60)}`,
+      startMin: wakeMin, endMin: wakeMin + 60,
+      phase: "🌅 เช้า",
+      title: `ตื่นนอน ดื่มน้ำ 500 มล. + มื้อเช้า: ${bf.name}`,
+      body: `${bf.desc} (~${bf.kcal} kcal • โปรตีน ${bf.p}g • คาร์บ ${bf.c}g)`,
+      tip: bf.tip,
+      isOtHighlight: false
+    });
+
+    steps.push({
+      key: "lunch",
+      time: `${minToHHMM(lunchMin)} – ${minToHHMM(lunchMin + 60)}`,
+      startMin: lunchMin, endMin: lunchMin + 60,
+      phase: "☀️ เที่ยง",
+      title: `มื้อกลางวัน: ${ln.name}`,
+      body: `${ln.desc} (~${ln.kcal} kcal • โปรตีน ${ln.p}g • คาร์บ ${ln.c}g)`,
+      tip: ln.tip,
+      isOtHighlight: false
+    });
+
+    // Smart Pre-Workout / Bridge Meal timing based on gap from lunch
+    const preMin = hasLongGapBeforeWorkout
+      ? Math.max(lunchMin + 240, Math.min(workoutMin - 90, workEndMin - 90))
+      : Math.max(lunchMin + 120, workoutMin - 50);
+
+    steps.push({
+      key: "pre_workout",
+      time: `${minToHHMM(preMin)} – ${minToHHMM(preMin + 30)}`,
+      startMin: preMin, endMin: preMin + 30,
+      phase: hasLongGapBeforeWorkout ? "⚡ มื้อคั่น & ก่อนฝึก" : "🍌 ก่อนออกกำลังกาย",
+      title: hasLongGapBeforeWorkout
+        ? `มื้อคั่นกันหิวก่อนเลิกงาน ${ct.workEnd} น. & ก่อนฝึก: ${sn.name} + กล้วยหอม 1 ลูก`
+        : (isRest ? `ของว่างบ่ายคุมหิว: ${sn.name}` : `ก่อนออกกำลังกาย (${ct.workout} น.): กล้วยหอม 1 ลูก / ขนมปังโฮลวีต 1 แผ่น`),
+      body: hasLongGapBeforeWorkout
+        ? `${sn.desc} (~${sn.kcal + 95} kcal • โปรตีน ${sn.p + 1}g) — เว้นจากมื้อเที่ยงเกิน 5 ชม. ควรกินมื้อคั่นนี้เพื่อกันหิวและมีแรงฝึกครับ`
+        : (isRest ? `${sn.desc} (~${sn.kcal} kcal • โปรตีน ${sn.p}g)` : `~110–150 kcal คาร์บย่อยง่ายไขมันต่ำ กินก่อนฝึก ~45 นาทีเพื่อให้มีแรงเต็มที่`),
+      tip: hasLongGapBeforeWorkout
+        ? "เพราะคุณเลิกงานและออกกำลังกายค่อนข้างดึก มื้อคั่นนี้สำคัญมาก ช่วยไม่ให้โหยจัดหลังเลิกงาน"
+        : "เลี่ยงของทอด อาหารมันจัด หรือชานมไข่มุกก่อนเริ่มฝึก",
+      isOtHighlight: hasLongGapBeforeWorkout
+    });
+
+    steps.push({
+      key: "workout",
+      time: `${minToHHMM(workoutMin)} – ${minToHHMM(workoutEndMin)}`,
+      startMin: workoutMin, endMin: workoutEndMin,
+      phase: isRest ? "🧘 พักฟื้น" : (isLateWorkout ? "🏋️ ออกกำลังกายรอบดึก" : "🏋️ ออกกำลังกาย"),
+      title: isRest ? `วันพักฟื้น: ${workoutDay.title}` : `${workoutDay.title} (${workoutDay.duration})`,
+      body: isRest ? workoutDay.warmup : `ท่าหลักวันนี้: ${exPreview || "ตามตาราง"} • เผาผลาญ ${workoutDay.estBurn}`,
+      tip: isLateWorkout
+        ? "ออกกำลังกายรอบดึกแนะนำเล่นให้จบก่อนนอนอย่างน้อย 1.5 ชม. และคูลดาวน์ยืดเหยียด 5 นาทีเพื่อให้หลับง่าย"
+        : `วางตารางหลังเลิกงาน ${ct.workEnd} น. ได้พอดี จิบน้ำระหว่างเซ็ตให้ครบ`,
+      isWorkoutStep: true,
+      isOtHighlight: isLateWorkout
+    });
+
+    const postStart = workoutEndMin + 15;
+    steps.push({
+      key: "post_dinner",
+      time: `${minToHHMM(postStart)} – ${minToHHMM(postStart + 35)}`,
+      startMin: postStart, endMin: postStart + 35,
+      phase: isLateWorkout ? "🥛 หลังฝึก (ย่อยง่ายก่อนนอน)" : "💪 หลังออกกำลังกาย + เย็น",
+      title: isLateWorkout
+        ? (isBulk
+            ? `หลังฝึกย่อยง่าย: เวย์โปรตีน 1 สกู๊ป + ขนมปังโฮลวีต 1 แผ่น + ไข่ต้ม 1 ฟอง`
+            : `หลังฝึกเบาๆ ก่อนนอน: นมโปรตีนสูง 0% / เวย์ 1 สกู๊ป + ไข่ต้ม 1–2 ฟอง`)
+        : `มื้อเย็นฟื้นฟูกล้ามเนื้อ (Post-Workout): ${dn.name}`,
+      body: isLateWorkout
+        ? `โปรตีน ~${postP}g ไขมันต่ำ ย่อยไว ไม่หนักท้องก่อนนอนเวลา ${ct.sleep} น. (+ น้ำเปล่า 400 มล.)`
+        : `${dn.desc} (~${dn.kcal} kcal • โปรตีน ${dn.p}g • เป้าหลังฝึก ${postP}g+) + น้ำเปล่า 500 มล.`,
+      tip: isLateWorkout
+        ? "ฝึกเสร็จดึกให้เน้นโปรตีนย่อยง่ายแทนข้าวมื้อใหญ่ เพื่อป้องกันกรดไหลย้อนและหลับสนิท"
+        : dn.tip,
+      isOtHighlight: isLateWorkout
+    });
+  }
+
+  steps.push({
+    key: "sleep",
+    time: `${minToHHMM(sleepMin)} – ${minToHHMM(wakeMin)}`,
+    startMin: sleepMin, endMin: 1440,
+    phase: "😴 พักผ่อน",
+    title: `เข้านอนตามเวลาที่ตั้งไว้ (${ct.sleep} น.)`,
+    body: "วางมือถือห่างเตียง 20 นาทีก่อนนอน การนอนครบ 7–8 ชม. ช่วยลดฮอร์โมนความหิวและซ่อมแซมกล้ามเนื้อได้เต็มที่",
+    tip: `ตั้งเป้าตื่นพรุ่งนี้เวลา ${ct.wake} น. และดื่มน้ำ 1 แก้วทันทีหลังตื่น`,
+    isOtHighlight: false
+  });
+
+  return steps.sort((a, b) => a.startMin - b.startMin);
 }
 
 function buildDailyTimelineSteps(dayObj, shift, plan) {
@@ -1122,6 +1563,10 @@ function buildDailyTimelineSteps(dayObj, shift, plan) {
   const exPreview = workoutDay.exercises.slice(0, 3).map((e) => e.nameTh.split(" (")[0]).join(" • ");
   const isBulk = state.goal === "build_muscle";
   const postP = clamp(Math.round(plan.proteinG * 0.25), 25, 40);
+
+  if (shift === "custom") {
+    return buildCustomTimelineSteps(dayObj, plan, { bf, ln, sn, dn }, workoutDay, exPreview, postP);
+  }
 
   if (shift === "ot") {
     // OT SHIFT: Finishes work at 20:00 (8 PM)
@@ -1357,7 +1802,15 @@ function renderDailyScheduleTab(plan) {
       const isSelected = d.iso === activeDayObj.iso;
       const sh = getShiftForDate(d.iso, d.dayIdx);
       const isWorkoutLogged = doneDatesSet.has(d.iso);
-      const shiftLabel = sh === "ot" ? "🌙 OT 20:00" : (sh === "dayoff" ? "🌴 หยุด" : "🕔 17:00");
+      const ct = getCustomTimeForDate(d.iso);
+      const shiftLabel = sh === "ot"
+        ? "🌙 OT 20:00"
+        : (sh === "dayoff"
+            ? "🌴 หยุด"
+            : (sh === "custom" ? `⚙️ ฝึก ${ct.workout}` : "🕔 17:00"));
+      const shiftTagClass = sh === "ot"
+        ? "cal-mini-tag--ot"
+        : (sh === "custom" ? "cal-mini-tag--custom" : "");
 
       return `
         <button type="button" class="cal-day-card ${isToday ? "cal-day-card--today" : ""} ${isSelected ? "active" : ""}" data-cal-iso="${d.iso}">
@@ -1366,7 +1819,7 @@ function renderDailyScheduleTab(plan) {
           <span class="cal-day-month">${d.monthShort} ${String(d.yearTh).slice(-2)}</span>
           <div class="cal-day-pills">
             ${isToday ? `<span class="cal-mini-tag cal-mini-tag--today">วันนี้</span>` : ""}
-            <span class="cal-mini-tag ${sh === "ot" ? "cal-mini-tag--ot" : ""}">${shiftLabel}</span>
+            <span class="cal-mini-tag ${shiftTagClass}">${shiftLabel}</span>
             ${isWorkoutLogged ? `<span class="cal-mini-tag cal-mini-tag--done">✓ ฝึกแล้ว</span>` : ""}
           </div>
         </button>
@@ -1386,42 +1839,145 @@ function renderDailyScheduleTab(plan) {
   const shiftCard = document.getElementById("dailyShiftCard");
   if (shiftCard) {
     const isToday = activeDayObj.iso === todayIso;
+    const ct = getCustomTimeForDate(activeDayObj.iso);
     const shiftSummary = activeShift === "ot"
       ? "<strong>🌙 โหมดมีโอที เลิกงาน 20:00 น.:</strong> เพิ่มมื้อคั่นเวลา <strong>17:00 น.</strong> กันหิวและเติมแรงก่อน OT → เล่นแบบกระชับ 20–25 นาทีตอน 20:30 น. → ปิดด้วยโปรตีนย่อยง่ายไม่หนักท้องก่อนนอน"
       : activeShift === "dayoff"
         ? "<strong>🌴 โหมดวันหยุด / WFH:</strong> จัดเวลาออกกำลังกายช่วงสาย <strong>10:00 น.</strong> (หรือย้ายไปบ่ายตามสะดวก) พร้อมเติมโปรตีนหลังฝึกและคุมอาหารครบ 3 มื้อหลัก"
-        : "<strong>🕔 โหมดเลิกงานปกติ 17:00 น.:</strong> กินรองท้องก่อนฝึกตอน <strong>16:00 น.</strong> → เลิกงานปุ๊บออกกำลังกายตอน 17:45 น. → ปิดท้ายด้วยมื้อเย็นโปรตีนสูงฟื้นฟูกล้ามเนื้อตอน 18:45 น.";
+        : activeShift === "custom"
+          ? `<strong>⚙️ โหมดกำหนดเวลาเอง:</strong> ตื่น <strong>${ct.wake} น.</strong> • เที่ยง <strong>${ct.lunch} น.</strong> • เลิกงาน <strong>${ct.workEnd} น.</strong> • ออกกำลังกาย <strong>${ct.workout} น.</strong> • นอน <strong>${ct.sleep} น.</strong> — ระบบคำนวณเวลามื้อก่อนฝึก / มื้อคั่น / หลังฝึกให้อัตโนมัติ!`
+          : "<strong>🕔 โหมดเลิกงานปกติ 17:00 น.:</strong> กินรองท้องก่อนฝึกตอน <strong>16:00 น.</strong> → เลิกงานปุ๊บออกกำลังกายตอน 17:45 น. → ปิดท้ายด้วยมื้อเย็นโปรตีนสูงฟื้นฟูกล้ามเนื้อตอน 18:45 น.";
 
-    const noteClass = activeShift === "ot" ? "shift-note-box--ot" : (activeShift === "dayoff" ? "shift-note-box--dayoff" : "shift-note-box--normal");
+    const noteClass = activeShift === "ot"
+      ? "shift-note-box--ot"
+      : (activeShift === "dayoff"
+          ? "shift-note-box--dayoff"
+          : (activeShift === "custom" ? "shift-note-box--custom" : "shift-note-box--normal"));
+
+    const customPanelHtml = activeShift === "custom"
+      ? `
+        <div class="custom-time-panel">
+          <div class="custom-time-grid">
+            <div class="input-box">
+              <label for="ctWake">🌅 ตื่นนอน / เช้า</label>
+              <input type="time" id="ctWake" value="${ct.wake}" />
+            </div>
+            <div class="input-box">
+              <label for="ctLunch">☀️ พักเที่ยง</label>
+              <input type="time" id="ctLunch" value="${ct.lunch}" />
+            </div>
+            <div class="input-box">
+              <label for="ctWorkEnd">💼 เลิกงาน</label>
+              <input type="time" id="ctWorkEnd" value="${ct.workEnd}" />
+            </div>
+            <div class="input-box">
+              <label for="ctWorkout">🏋️ ออกกำลังกาย</label>
+              <input type="time" id="ctWorkout" value="${ct.workout}" />
+            </div>
+            <div class="input-box">
+              <label for="ctSleep">😴 เข้านอน</label>
+              <input type="time" id="ctSleep" value="${ct.sleep}" />
+            </div>
+          </div>
+          <div class="custom-time-actions">
+            <span class="muted small">💡 ปรับเวลาด้านบนแล้วตารางมื้อก่อน/หลังฝึกจะคำนวณให้ทันทีอัตโนมัติ</span>
+            <button type="button" class="btn btn-outline btn-sm" id="applyCustomWeekdaysBtn">📋 ใช้เวลานี้กับวันทำงานทั้งสัปดาห์ (จ.–ศ.)</button>
+          </div>
+        </div>
+      `
+      : "";
 
     shiftCard.innerHTML = `
       <div class="shift-banner-top">
         <div>
           <span class="step-badge">📅 วัน${activeDayObj.dowFull}ที่ ${activeDayObj.dateNum} ${activeDayObj.monthFull} ${activeDayObj.yearTh} ${isToday ? "• วันนี้" : ""}</span>
-          <h3>วันนี้เลิกงานกี่โมง? เลือกตารางเวลาที่ตรงกับชีวิตจริง</h3>
+          <h3>วันนี้เลิกงานกี่โมง? เลือกหรือกำหนดเวลาเองได้</h3>
         </div>
         <div class="segmented segmented--sm" id="dayShiftSwitch">
-          <button type="button" class="seg-btn ${activeShift === "normal" ? "active" : ""}" data-shift="normal">🕔 เลิก 17:00 น.</button>
-          <button type="button" class="seg-btn ${activeShift === "ot" ? "active" : ""}" data-shift="ot">🌙 มี OT เลิก 20:00 น.</button>
+          <button type="button" class="seg-btn ${activeShift === "normal" ? "active" : ""}" data-shift="normal">🕔 เลิก 17:00</button>
+          <button type="button" class="seg-btn ${activeShift === "ot" ? "active" : ""}" data-shift="ot">🌙 OT 20:00</button>
           <button type="button" class="seg-btn ${activeShift === "dayoff" ? "active" : ""}" data-shift="dayoff">🌴 วันหยุด</button>
+          <button type="button" class="seg-btn ${activeShift === "custom" ? "active" : ""}" data-shift="custom">⚙️ กำหนดเวลาเอง</button>
         </div>
       </div>
       <div class="shift-note-box ${noteClass}">${shiftSummary}</div>
+      ${customPanelHtml}
     `;
 
     shiftCard.querySelectorAll("[data-shift]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.dayShifts = state.dayShifts || {};
         state.dayShifts[activeDayObj.iso] = btn.dataset.shift;
+        if (btn.dataset.shift === "custom" && (!state.customTimes || !state.customTimes[activeDayObj.iso])) {
+          state.customTimes = state.customTimes || {};
+          state.customTimes[activeDayObj.iso] = { ...DEFAULT_CUSTOM_TIME };
+        }
         renderDailyScheduleTab(calculatePlan());
         saveState();
-        const lbl = btn.dataset.shift === "ot" ? "โหมดมี OT เลิก 20:00 น." : (btn.dataset.shift === "dayoff" ? "โหมดวันหยุด" : "โหมดเลิกงาน 17:00 น.");
-        showToast(`ปรับวัน${activeDayObj.dowFull}ที่ ${activeDayObj.dateNum} ${activeDayObj.monthShort} เป็น${lbl}แล้ว`);
+        const lblMap = {
+          ot: "โหมดมี OT เลิก 20:00 น.",
+          dayoff: "โหมดวันหยุด",
+          custom: "โหมดกำหนดเวลาเอง",
+          normal: "โหมดเลิกงาน 17:00 น."
+        };
+        showToast(`ปรับวัน${activeDayObj.dowFull}ที่ ${activeDayObj.dateNum} ${activeDayObj.monthShort} เป็น${lblMap[btn.dataset.shift]}แล้ว`);
       });
     });
+
+    if (activeShift === "custom") {
+      const bindTime = (id, field) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener("change", () => {
+          state.customTimes = state.customTimes || {};
+          state.customTimes[activeDayObj.iso] = {
+            ...getCustomTimeForDate(activeDayObj.iso),
+            [field]: el.value || DEFAULT_CUSTOM_TIME[field]
+          };
+          saveState();
+          // Update timeline, calendar badge & summary text without destroying focused time input
+          const updatedCt = getCustomTimeForDate(activeDayObj.iso);
+          const noteEl = shiftCard.querySelector(".shift-note-box");
+          if (noteEl) {
+            noteEl.innerHTML = `<strong>⚙️ โหมดกำหนดเวลาเอง:</strong> ตื่น <strong>${updatedCt.wake} น.</strong> • เที่ยง <strong>${updatedCt.lunch} น.</strong> • เลิกงาน <strong>${updatedCt.workEnd} น.</strong> • ออกกำลังกาย <strong>${updatedCt.workout} น.</strong> • นอน <strong>${updatedCt.sleep} น.</strong> — ระบบคำนวณเวลามื้อก่อนฝึก / มื้อคั่น / หลังฝึกให้อัตโนมัติ!`;
+          }
+          const activeCalTag = document.querySelector(`.cal-day-card[data-cal-iso="${activeDayObj.iso}"] .cal-mini-tag--custom`);
+          if (activeCalTag) {
+            activeCalTag.textContent = `⚙️ ฝึก ${updatedCt.workout}`;
+          }
+          renderDailyTimelineOnly(activeDayObj, "custom", calculatePlan(), todayIso);
+          showToast("อัปเดตตารางตามเวลาใหม่แล้ว!");
+        });
+      };
+      bindTime("ctWake", "wake");
+      bindTime("ctLunch", "lunch");
+      bindTime("ctWorkEnd", "workEnd");
+      bindTime("ctWorkout", "workout");
+      bindTime("ctSleep", "sleep");
+
+      const applyAllBtn = document.getElementById("applyCustomWeekdaysBtn");
+      if (applyAllBtn) {
+        applyAllBtn.addEventListener("click", () => {
+          const currentCustom = getCustomTimeForDate(activeDayObj.iso);
+          state.dayShifts = state.dayShifts || {};
+          state.customTimes = state.customTimes || {};
+          weekDates.slice(0, 5).forEach((d) => {
+            state.dayShifts[d.iso] = "custom";
+            state.customTimes[d.iso] = { ...currentCustom };
+          });
+          renderDailyScheduleTab(calculatePlan());
+          saveState();
+          showToast("คัดลอกเวลาที่กำหนดเองไปใช้วันจันทร์–ศุกร์ทั้งสัปดาห์แล้ว!");
+        });
+      }
+    }
   }
 
   // 3. Render Hourly Timeline with Live NOW highlight & checkboxes
+  renderDailyTimelineOnly(activeDayObj, activeShift, plan, todayIso);
+}
+
+function renderDailyTimelineOnly(activeDayObj, activeShift, plan, todayIso) {
   const timelineWrap = document.getElementById("dailyTimelineWrap");
   if (timelineWrap) {
     const steps = buildDailyTimelineSteps(activeDayObj, activeShift, plan);
@@ -1466,10 +2022,16 @@ function renderDailyScheduleTab(plan) {
         const nextVal = !state.dailyChecks[key];
         state.dailyChecks[key] = nextVal;
 
-        // If user checks off the workout step, also record it into Workout History for that real date!
-        if (btn.dataset.isWorkout === "1" && nextVal) {
-          state.selectedDayIdx = activeDayObj.dayIdx;
-          recordWorkoutLog(activeDayObj.iso, activeShift === "ot" ? "ทำหลังเลิก OT 20:00 น." : "ทำตามแผนรายวันครบ");
+        // Two-way sync between daily workout checkbox and Workout History for that real date
+        if (btn.dataset.isWorkout === "1") {
+          if (nextVal) {
+            state.selectedDayIdx = activeDayObj.dayIdx;
+            recordWorkoutLog(activeDayObj.iso, activeShift === "ot" ? "ทำหลังเลิก OT 20:00 น." : "ทำตามแผนรายวันครบ");
+          } else {
+            state.workoutHistory = (state.workoutHistory || []).filter((h) => h.date !== activeDayObj.iso);
+            renderWorkoutHistory(calculatePlan());
+            showToast(`ยกเลิกสถานะ "ฝึกแล้ว" วันที่ ${formatThaiDate(activeDayObj.iso)} เรียบร้อย`);
+          }
         }
         renderDailyScheduleTab(calculatePlan());
         saveState();
@@ -1563,10 +2125,15 @@ function renderWorkoutTab(plan) {
       const restLabel = cfg.restSec > 0 ? `พัก ${cfg.restSec} วิ` : "ทำต่อเนื่อง";
       const matchedGear = state.location === "home" && ex.eqTag && effectiveEq.has(ex.eqTag);
       const loadInfo = getRecommendedLoad(ex, plan);
+      const videoLinks = getExerciseVideoLinks(ex);
+      const demoSvg = getExerciseDemoSvg(ex);
 
       return `
         <article class="exercise-card ${isDone ? "done" : ""}">
           <button type="button" class="ex-check" data-check="${checkKey}" title="ติ๊กถูกเมื่อเล่นครบ">✓</button>
+          <button type="button" class="ex-demo-thumb" data-modal-ex="${ex.id}" title="คลิกดูภาพขยายและคลิปสอนท่านี้">
+            ${demoSvg}
+          </button>
           <div>
             <div class="ex-title-row">
               <span class="badge badge--emerald">ท่าที่ ${i + 1}</span>
@@ -1585,7 +2152,8 @@ function renderWorkoutTab(plan) {
             <div class="${noteClass}">${cfg.note}</div>
           </div>
           <div class="ex-actions">
-            <button type="button" class="btn btn-outline btn-sm" data-modal-ex="${ex.id}">ดูวิธีเล่นละเอียด</button>
+            <button type="button" class="btn btn-outline btn-sm" data-modal-ex="${ex.id}">🖼️ ท่าเล่น & วิธีทำ</button>
+            <a href="${videoLinks.thUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-video-outline btn-sm">▶️ คลิปสอน</a>
             ${cfg.restSec > 0 ? `<button type="button" class="btn btn-sm" style="background:var(--surface-soft);border:1px solid var(--border);" data-start-rest="${cfg.restSec}">⏱️ พัก ${cfg.restSec} วิ</button>` : ""}
           </div>
         </article>
@@ -1781,9 +2349,18 @@ function renderWorkoutHistory(plan) {
   listEl.querySelectorAll("[data-del-workout]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = btn.dataset.delWorkout;
+      const target = (state.workoutHistory || []).find((item) => item.id === id);
       state.workoutHistory = (state.workoutHistory || []).filter((item) => item.id !== id);
+      if (target && state.dailyChecks) {
+        const stillHasDate = state.workoutHistory.some((h) => h.date === target.date);
+        if (!stillHasDate) {
+          delete state.dailyChecks[`${target.date}_workout`];
+        }
+      }
       saveState();
-      renderWorkoutHistory(calculatePlan());
+      const planNow = calculatePlan();
+      renderWorkoutHistory(planNow);
+      renderDailyScheduleTab(planNow);
       showToast("ลบรายการประวัติออกกำลังกายแล้ว");
     });
   });
@@ -1794,6 +2371,8 @@ function openExerciseModal(exId) {
   if (!ex) return;
   const plan = calculatePlan();
   const loadInfo = getRecommendedLoad(ex, plan);
+  const videoLinks = getExerciseVideoLinks(ex);
+  const demoSvg = getExerciseDemoSvg(ex);
   const cfg = state.level === "beginner" ? ex.beginner : ex.pro;
   const altCfg = state.level === "beginner" ? ex.pro : ex.beginner;
   const altLabel = state.level === "beginner" ? "🏆 หากอัปเกรดเป็นฉบับมืออาชีพ" : "🌱 ตัวเลือกฉบับมือใหม่";
@@ -1801,7 +2380,22 @@ function openExerciseModal(exId) {
   document.getElementById("modalBody").innerHTML = `
     <span class="step-badge">${ex.location === "home" ? "🏠 ที่บ้าน" : "🏋️ ที่ยิม"} • ${ex.equipment}</span>
     <h2 id="modalTitle" style="margin-bottom:4px;">${ex.nameTh}</h2>
-    <p class="muted" style="margin-bottom:14px;">${ex.nameEn} — กล้ามเนื้อเป้าหมาย: ${ex.muscle}</p>
+    <p class="muted" style="margin-bottom:10px;">${ex.nameEn} — กล้ามเนื้อเป้าหมาย: ${ex.muscle}</p>
+
+    <div class="ex-demo-stage" id="modalDemoStage">
+      <div class="ex-demo-stage-svg">${demoSvg}</div>
+      <div class="ex-demo-info">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:0.92rem;">🎬 ตัวอย่างท่าเคลื่อนไหว & คลิปสอน</strong>
+          <button type="button" class="btn btn-outline btn-sm" id="toggleDemoAnimBtn">⏸️ หยุดภาพ</button>
+        </div>
+        <p class="muted small">สีเขียวคือกลุ่มกล้ามเนื้อหลักที่ออกแรง • แตะปุ่มด้านล่างเพื่อเปิดดูคลิปสอนท่าที่ถูกต้องบน YouTube ได้ทันที</p>
+        <div class="ex-video-links">
+          <a href="${videoLinks.thUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-video btn-sm">▶️ คลิปสอนภาษาไทย (YouTube)</a>
+          <a href="${videoLinks.enUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-video-outline btn-sm">🎬 คลิปเทคนิคสากล (EN)</a>
+        </div>
+      </div>
+    </div>
 
     <div class="ex-specs">
       <span class="spec-pill spec-pill--sets">${cfg.sets} เซ็ต × ${cfg.reps}</span>
@@ -1831,6 +2425,15 @@ function openExerciseModal(exId) {
       <strong>${altLabel}:</strong> ${altCfg.sets} เซ็ต × ${altCfg.reps} — ${altCfg.note}
     </div>
   `;
+
+  const toggleBtn = document.getElementById("toggleDemoAnimBtn");
+  const stage = document.getElementById("modalDemoStage");
+  if (toggleBtn && stage) {
+    toggleBtn.addEventListener("click", () => {
+      const paused = stage.classList.toggle("paused");
+      toggleBtn.textContent = paused ? "▶️ เล่นภาพต่อ" : "⏸️ หยุดภาพ";
+    });
+  }
 
   const modal = document.getElementById("exerciseModal");
   modal.classList.add("open");
