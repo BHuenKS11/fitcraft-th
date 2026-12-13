@@ -1,4 +1,4 @@
-const CACHE_NAME = "fitcraft-th-v13";
+const CACHE_NAME = "fitcraft-th-v14";
 const ASSETS = [
   "./",
   "./index.html",

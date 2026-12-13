@@ -1716,10 +1716,9 @@ function buildCustomTimelineSteps(dayObj, plan, meals, workoutDay, exPreview) {
 function buildDailyTimelineSteps(dayObj, shift, plan, todayIso) {
   const dayIdx = dayObj.dayIdx;
   const isToday = dayObj.iso === todayIso;
-  const todayDowIdx = new Date().getDay() === 0 ? 6 : new Date().getDay() - 1;
-  const dayOffset = ((dayIdx - todayDowIdx) % 7 + 7) % 7;
 
-  const resolved = getResolvedDaily5Meals(plan, dayOffset, isToday);
+  // Strictly 1:1 synced with Tab 'คุมอาหาร' across ALL 7 days so menus & calories NEVER mismatch
+  const resolved = getResolvedDaily5Meals(plan, 0, true);
   const bf = resolved.byKey.breakfast;
   const ln = resolved.byKey.lunch;
   const pre = resolved.byKey.pre_workout;
@@ -2232,7 +2231,7 @@ function renderDailyTimelineOnly(activeDayObj, activeShift, plan, todayIso) {
                 <button type="button" class="btn btn-outline btn-sm" data-open-workout-day="${activeDayObj.dayIdx}">🏋️ เปิดดูท่าเล่น & น้ำหนักของวันนี้ →</button>
               </div>
             ` : ""}
-            ${st.mealSlotKey && isToday ? `
+            ${st.mealSlotKey ? `
               <div class="routine-actions">
                 <button type="button" class="btn btn-outline btn-sm" data-quick-swap-daily="${st.mealSlotKey}">🔄 สลับเมนูมื้อนี้</button>
               </div>
