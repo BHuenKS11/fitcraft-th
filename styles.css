@@ -2753,6 +2753,29 @@ p {
   background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
 }
 
+.weekly-chart-card {
+  margin-bottom: 20px;
+  border: 1.5px solid rgba(5, 150, 105, 0.22);
+}
+
+.weekly-chart-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.weekly-chart-svg-wrap {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.weekly-chart-svg-wrap svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
 .adaptive-grid {
   display: grid;
   grid-template-columns: 1.35fr 1fr;

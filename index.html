@@ -704,6 +704,11 @@
           </div>
         </div>
 
+        <!-- 7-Day Weekly Plan Completion Chart -->
+        <div class="card weekly-chart-card" id="weekly7DayChartCard">
+          <!-- Populated dynamically by app.js -->
+        </div>
+
         <!-- Adaptive Reality Check & Auto-Calibration Coach -->
         <div class="card adaptive-card" id="adaptiveCoachCard">
           <!-- Populated dynamically based on check-ins -->
@@ -727,7 +732,7 @@
         <div class="card tracker-card">
           <div class="card-header-inline">
             <div>
-              <h2>📝 บันทึกน้ำหนัก & รอบเอวจริงทุกสัปดาห์ (เพื่อให้ระบบตรวจผลจริง)</h2>
+              <h2>📝 บันทึกน้ำหนักจริงทุกสัปดาห์ (เพื่อให้ระบบตรวจผลจริง)</h2>
               <p class="muted small">ชั่งตอนเช้าหลังเข้าห้องน้ำก่อนกินอาหาร ระบบจะเทียบกับกราฟคาดการณ์และแจ้งเตือนทันทีถ้าต้องปรับแคลอรี่</p>
             </div>
             <button type="button" class="btn btn-outline btn-sm" id="demoCheckinBtn">🧪 ลองจำลองผล 4 สัปดาห์</button>
@@ -740,10 +745,6 @@
             <div class="input-box">
               <label for="logWeight">น้ำหนักจริง (กก.)</label>
               <input type="number" id="logWeight" step="0.1" min="30" max="200" placeholder="เช่น 73.2" required />
-            </div>
-            <div class="input-box">
-              <label for="logWaist">รอบเอว (ซม. - ไม่บังคับ)</label>
-              <input type="number" id="logWaist" step="0.5" min="45" max="160" placeholder="เช่น 84" />
             </div>
             <div class="input-box input-box--grow">
               <label for="logNote">บันทึกสั้นๆ (พลังงาน / การฝึก / อาหาร)</label>

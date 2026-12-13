@@ -1411,10 +1411,71 @@ function updateLiveClockBanner() {
   el.textContent = `วันนี้: วัน${THAI_DAYS_FULL[dowIdx]}ที่ ${now.getDate()} ${THAI_MONTHS_FULL[now.getMonth()]} ${now.getFullYear() + 543} • เวลาปัจจุบัน ${hh}:${mm} น. (เลือกโหมดเลิก 17:00 / OT 20:00 / กำหนดเวลาเองรายวันได้)`;
 }
 
-function buildCustomTimelineSteps(dayObj, plan, meals, workoutDay, exPreview, postP) {
-  const { bf, ln, sn, dn } = meals;
+/* ================= SHARED 5-MEAL RESOLVER (SINGLE SOURCE OF TRUTH) ================= */
+function getResolvedDaily5Meals(plan, dayOffset = 0, useExactToday = true) {
+  const modePool = MEALS_DB[state.mealMode] || MEALS_DB.busy;
+  const slots = [
+    { key: "breakfast", label: "มื้อเช้า (07:00 – 09:00)", icon: "🌅", slotClass: "", repeatTag: "✅ กินซ้ำทุกวันได้", repeatBadgeClass: "badge--emerald" },
+    { key: "lunch", label: "มื้อเที่ยง (12:00 – 13:30)", icon: "☀️", slotClass: "", repeatTag: "🔄 ควรสลับเมนู", repeatBadgeClass: "badge--blue" },
+    { key: "pre_workout", label: "ก่อนออกกำลังกาย (20–60 นาทีก่อนฝึก)", icon: "🍌", slotClass: "meal-slot--pre", repeatTag: "✅ กินซ้ำทุกวันได้", repeatBadgeClass: "badge--emerald" },
+    { key: "post_workout", label: "หลังออกกำลังกาย (ภายใน 30–60 นาที)", icon: "💪", slotClass: "meal-slot--post", repeatTag: "✅ กินซ้ำทุกวันได้", repeatBadgeClass: "badge--emerald" },
+    { key: "dinner", label: "มื้อเย็น (18:30 – 20:00)", icon: "🌙", slotClass: "meal-slot--dinner", repeatTag: "🔄 ควรสลับเมนู", repeatBadgeClass: "badge--blue" }
+  ];
+
+  const pickedBase = slots.map((s) => {
+    const list = modePool[s.key] || [];
+    const baseIdx = state.mealIndices[s.key] || 0;
+    const isPinned = Boolean(state.pinnedMeals && state.pinnedMeals[s.key]);
+    const custom = useExactToday && state.customMeals && state.customMeals[s.key];
+
+    if (custom) {
+      return { ...s, meal: custom, isCustom: true, isPinned, totalChoices: list.length, curNum: (baseIdx % Math.max(1, list.length)) + 1 };
+    }
+    const effectiveIdx = (useExactToday || isPinned)
+      ? (baseIdx % Math.max(1, list.length))
+      : ((baseIdx + dayOffset) % Math.max(1, list.length));
+    return { ...s, meal: list[effectiveIdx], isCustom: false, isPinned, totalChoices: list.length, curNum: effectiveIdx + 1 };
+  });
+
+  const nonCustomSum = pickedBase.filter((i) => !i.isCustom).reduce((acc, item) => acc + item.meal.kcal, 0);
+  const customSum = pickedBase.filter((i) => i.isCustom).reduce((acc, item) => acc + item.meal.kcal, 0);
+  const remainingTarget = Math.max(400, plan.targetCalories - customSum);
+  const scale = nonCustomSum > 0 ? clamp(remainingTarget / nonCustomSum, 0.8, 1.45) : 1;
+
+  let portionBadge = "สัดส่วนมาตรฐาน 1 ที่";
+  if (scale >= 1.15) portionBadge = `เพิ่มข้าว/โปรตีน +${Math.round((scale - 1) * 100)}% ตามเป้า`;
+  else if (scale <= 0.9) portionBadge = `ลดข้าวลงเล็กน้อย ${Math.round((1 - scale) * 100)}% ตามเป้า`;
+
+  let sumKcal = 0, sumP = 0, sumC = 0, sumF = 0;
+  const resolvedList = pickedBase.map((item) => {
+    const mult = item.isCustom ? 1 : scale;
+    const kcal = Math.round((item.meal.kcal * mult) / 5) * 5;
+    const p = Math.round(item.meal.p * mult);
+    const c = Math.round(item.meal.c * mult);
+    const f = Math.round(item.meal.f * mult);
+    sumKcal += kcal; sumP += p; sumC += c; sumF += f;
+    return {
+      ...item,
+      kcal, p, c, f,
+      macroLine: `${kcal} kcal • โปรตีน ${p}g • คาร์บ ${c}g • ไขมัน ${f}g`
+    };
+  });
+
+  const byKey = {};
+  resolvedList.forEach((m) => { byKey[m.key] = m; });
+
+  return {
+    list: resolvedList,
+    byKey,
+    scale,
+    portionBadge,
+    totals: { kcal: sumKcal, p: sumP, c: sumC, f: sumF }
+  };
+}
+
+function buildCustomTimelineSteps(dayObj, plan, meals, workoutDay, exPreview) {
+  const { bf, ln, pre, post, dn } = meals;
   const isRest = workoutDay.isRest;
-  const isBulk = state.goal === "build_muscle";
   const ct = getCustomTimeForDate(dayObj.iso);
 
   const wakeMin = parseTimeToMin(ct.wake, 420);
@@ -1426,22 +1487,22 @@ function buildCustomTimelineSteps(dayObj, plan, meals, workoutDay, exPreview, po
   const workoutEndMin = workoutMin + workoutDur;
 
   const isMorningWorkout = workoutMin < lunchMin - 60;
-  const isLateWorkout = workoutEndMin >= 1230; // ends at/after 20:30
-  const hasLongGapBeforeWorkout = !isMorningWorkout && (workoutMin - lunchMin >= 330); // >= 5.5 hrs after lunch
+  const isLateWorkout = workoutEndMin >= 1230;
+  const hasLongGapBeforeWorkout = !isMorningWorkout && (workoutMin - lunchMin >= 330);
 
   const steps = [];
 
   if (isMorningWorkout) {
-    // Morning workout flow: Pre-Workout -> Workout -> Post-Workout Breakfast -> Lunch -> Snack -> Dinner -> Sleep
     const preStart = Math.max(0, workoutMin - 30);
     steps.push({
       key: "pre_workout",
+      mealSlotKey: "pre_workout",
       time: `${minToHHMM(preStart)} – ${minToHHMM(workoutMin)}`,
       startMin: preStart, endMin: workoutMin,
-      phase: "🍌 ตื่นนอน & ก่อนฝึก",
-      title: `ดื่มน้ำ 500 มล. + รองท้องก่อนฝึกเช้า: กล้วยหอม 1 ลูก / กาแฟดำไม่หวาน`,
-      body: "~100 kcal (คาร์บย่อยไว 25g ไขมัน 0g) — เติมแรงทันทีโดยไม่จุกท้องก่อนเล่นตอนเช้า",
-      tip: "ถ้าฝึกตอนเช้าภายใน 30 นาทีหลังตื่น ให้กินเบาๆ อย่างกล้วยหรือน้ำผึ้งแล้วค่อยกินมื้อเช้าจัดเต็มหลังเล่นเสร็จครับ",
+      phase: "🍌 ก่อนออกกำลังกาย",
+      title: `ตื่นนอน ดื่มน้ำ 500 มล. + ก่อนออกกำลังกาย: ${pre.meal.name}`,
+      body: `${pre.meal.desc} (${pre.macroLine})`,
+      tip: pre.meal.tip,
       isOtHighlight: false
     });
 
@@ -1457,133 +1518,185 @@ function buildCustomTimelineSteps(dayObj, plan, meals, workoutDay, exPreview, po
       isOtHighlight: false
     });
 
-    const postStart = workoutEndMin + 15;
+    const postStart = workoutEndMin + 10;
+    steps.push({
+      key: "post_workout",
+      mealSlotKey: "post_workout",
+      time: `${minToHHMM(postStart)} – ${minToHHMM(postStart + 25)}`,
+      startMin: postStart, endMin: postStart + 25,
+      phase: "💪 หลังออกกำลังกาย",
+      title: `หลังออกกำลังกาย: ${post.meal.name}`,
+      body: `${post.meal.desc} (${post.macroLine})`,
+      tip: post.meal.tip,
+      isOtHighlight: false
+    });
+
+    const bfStart = Math.max(postStart + 35, wakeMin + 90);
     steps.push({
       key: "morning",
-      time: `${minToHHMM(postStart)} – ${minToHHMM(postStart + 45)}`,
-      startMin: postStart, endMin: postStart + 45,
-      phase: "💪 หลังฝึก + มื้อเช้า",
-      title: `มื้อเช้าฟื้นฟูกล้ามเนื้อ (Post-Workout): ${bf.name}`,
-      body: `${bf.desc} (~${bf.kcal} kcal • โปรตีน ${bf.p}g • เป้าหลังฝึก ${postP}g+) + น้ำเปล่า 500 มล.`,
-      tip: bf.tip,
+      mealSlotKey: "breakfast",
+      time: `${minToHHMM(bfStart)} – ${minToHHMM(bfStart + 45)}`,
+      startMin: bfStart, endMin: bfStart + 45,
+      phase: "🌅 มื้อเช้า",
+      title: `มื้อเช้า: ${bf.meal.name}`,
+      body: `${bf.meal.desc} (${bf.macroLine})`,
+      tip: bf.meal.tip,
       isOtHighlight: false
     });
 
     steps.push({
       key: "lunch",
+      mealSlotKey: "lunch",
       time: `${minToHHMM(lunchMin)} – ${minToHHMM(lunchMin + 60)}`,
       startMin: lunchMin, endMin: lunchMin + 60,
       phase: "☀️ มื้อเที่ยง",
-      title: `มื้อกลางวัน: ${ln.name}`,
-      body: `${ln.desc} (~${ln.kcal} kcal • โปรตีน ${ln.p}g • คาร์บ ${ln.c}g)`,
-      tip: ln.tip,
+      title: `มื้อเที่ยง: ${ln.meal.name}`,
+      body: `${ln.meal.desc} (${ln.macroLine})`,
+      tip: ln.meal.tip,
       isOtHighlight: false
     });
-
-    const snackMin = Math.min(workEndMin - 60, lunchMin + 210);
-    if (snackMin > lunchMin + 90) {
-      steps.push({
-        key: "snack",
-        time: `${minToHHMM(snackMin)} – ${minToHHMM(snackMin + 30)}`,
-        startMin: snackMin, endMin: snackMin + 30,
-        phase: "⚡ ของว่างบ่าย",
-        title: `ของว่างคุมหิวก่อนเลิกงาน (${ct.workEnd}): ${sn.name}`,
-        body: `${sn.desc} (~${sn.kcal} kcal • โปรตีน ${sn.p}g)`,
-        tip: sn.tip,
-        isOtHighlight: false
-      });
-    }
 
     const dinnerMin = Math.min(sleepMin - 150, Math.max(workEndMin + 30, 1080));
     steps.push({
       key: "dinner",
+      mealSlotKey: "dinner",
       time: `${minToHHMM(dinnerMin)} – ${minToHHMM(dinnerMin + 45)}`,
       startMin: dinnerMin, endMin: dinnerMin + 45,
       phase: "🌙 มื้อเย็น",
-      title: `มื้อเย็นย่อยง่าย: ${dn.name}`,
-      body: `${dn.desc} (~${dn.kcal} kcal • โปรตีน ${dn.p}g)`,
-      tip: dn.tip,
+      title: `มื้อเย็น: ${dn.meal.name}`,
+      body: `${dn.meal.desc} (${dn.macroLine})`,
+      tip: dn.meal.tip,
       isOtHighlight: false
     });
   } else {
-    // Afternoon / Evening / Late-night custom workout flow
     steps.push({
       key: "morning",
+      mealSlotKey: "breakfast",
       time: `${minToHHMM(wakeMin)} – ${minToHHMM(wakeMin + 60)}`,
       startMin: wakeMin, endMin: wakeMin + 60,
-      phase: "🌅 เช้า",
-      title: `ตื่นนอน ดื่มน้ำ 500 มล. + มื้อเช้า: ${bf.name}`,
-      body: `${bf.desc} (~${bf.kcal} kcal • โปรตีน ${bf.p}g • คาร์บ ${bf.c}g)`,
-      tip: bf.tip,
+      phase: "🌅 มื้อเช้า",
+      title: `ตื่นนอน ดื่มน้ำ 500 มล. + มื้อเช้า: ${bf.meal.name}`,
+      body: `${bf.meal.desc} (${bf.macroLine})`,
+      tip: bf.meal.tip,
       isOtHighlight: false
     });
 
     steps.push({
       key: "lunch",
+      mealSlotKey: "lunch",
       time: `${minToHHMM(lunchMin)} – ${minToHHMM(lunchMin + 60)}`,
       startMin: lunchMin, endMin: lunchMin + 60,
-      phase: "☀️ เที่ยง",
-      title: `มื้อกลางวัน: ${ln.name}`,
-      body: `${ln.desc} (~${ln.kcal} kcal • โปรตีน ${ln.p}g • คาร์บ ${ln.c}g)`,
-      tip: ln.tip,
+      phase: "☀️ มื้อเที่ยง",
+      title: `มื้อเที่ยง: ${ln.meal.name}`,
+      body: `${ln.meal.desc} (${ln.macroLine})`,
+      tip: ln.meal.tip,
       isOtHighlight: false
     });
 
-    // Smart Pre-Workout / Bridge Meal timing based on gap from lunch
-    const preMin = hasLongGapBeforeWorkout
-      ? Math.max(lunchMin + 240, Math.min(workoutMin - 90, workEndMin - 90))
-      : Math.max(lunchMin + 120, workoutMin - 50);
+    if (isLateWorkout && hasLongGapBeforeWorkout) {
+      // Late workout (e.g. OT): Eat Dinner BEFORE late shift/workout, then Pre-Workout -> Workout -> Light Post-Workout!
+      const earlyDinnerMin = Math.max(lunchMin + 270, Math.min(workEndMin - 120, 1020));
+      steps.push({
+        key: "dinner",
+        mealSlotKey: "dinner",
+        time: `${minToHHMM(earlyDinnerMin)} – ${minToHHMM(earlyDinnerMin + 35)}`,
+        startMin: earlyDinnerMin, endMin: earlyDinnerMin + 35,
+        phase: "🌙 มื้อเย็น (กินก่อนเลิกดึก)",
+        title: `มื้อเย็นก่อนทำโอที/เลิกดึก: ${dn.meal.name}`,
+        body: `${dn.meal.desc} (${dn.macroLine}) — กินก่อนเลิกงาน ${ct.workEnd} น. เพื่อกันหิวและไม่หนักท้องก่อนนอน`,
+        tip: dn.meal.tip,
+        isOtHighlight: true
+      });
 
-    steps.push({
-      key: "pre_workout",
-      time: `${minToHHMM(preMin)} – ${minToHHMM(preMin + 30)}`,
-      startMin: preMin, endMin: preMin + 30,
-      phase: hasLongGapBeforeWorkout ? "⚡ มื้อคั่น & ก่อนฝึก" : "🍌 ก่อนออกกำลังกาย",
-      title: hasLongGapBeforeWorkout
-        ? `มื้อคั่นกันหิวก่อนเลิกงาน ${ct.workEnd} น. & ก่อนฝึก: ${sn.name} + กล้วยหอม 1 ลูก`
-        : (isRest ? `ของว่างบ่ายคุมหิว: ${sn.name}` : `ก่อนออกกำลังกาย (${ct.workout} น.): กล้วยหอม 1 ลูก / ขนมปังโฮลวีต 1 แผ่น`),
-      body: hasLongGapBeforeWorkout
-        ? `${sn.desc} (~${sn.kcal + 95} kcal • โปรตีน ${sn.p + 1}g) — เว้นจากมื้อเที่ยงเกิน 5 ชม. ควรกินมื้อคั่นนี้เพื่อกันหิวและมีแรงฝึกครับ`
-        : (isRest ? `${sn.desc} (~${sn.kcal} kcal • โปรตีน ${sn.p}g)` : `~110–150 kcal คาร์บย่อยง่ายไขมันต่ำ กินก่อนฝึก ~45 นาทีเพื่อให้มีแรงเต็มที่`),
-      tip: hasLongGapBeforeWorkout
-        ? "เพราะคุณเลิกงานและออกกำลังกายค่อนข้างดึก มื้อคั่นนี้สำคัญมาก ช่วยไม่ให้โหยจัดหลังเลิกงาน"
-        : "เลี่ยงของทอด อาหารมันจัด หรือชานมไข่มุกก่อนเริ่มฝึก",
-      isOtHighlight: hasLongGapBeforeWorkout
-    });
+      const preMin = Math.max(earlyDinnerMin + 90, workoutMin - 45);
+      steps.push({
+        key: "pre_workout",
+        mealSlotKey: "pre_workout",
+        time: `${minToHHMM(preMin)} – ${minToHHMM(preMin + 25)}`,
+        startMin: preMin, endMin: preMin + 25,
+        phase: "🍌 ก่อนออกกำลังกาย",
+        title: `ก่อนออกกำลังกาย (${ct.workout} น.): ${pre.meal.name}`,
+        body: `${pre.meal.desc} (${pre.macroLine})`,
+        tip: pre.meal.tip,
+        isOtHighlight: true
+      });
 
-    steps.push({
-      key: "workout",
-      time: `${minToHHMM(workoutMin)} – ${minToHHMM(workoutEndMin)}`,
-      startMin: workoutMin, endMin: workoutEndMin,
-      phase: isRest ? "🧘 พักฟื้น" : (isLateWorkout ? "🏋️ ออกกำลังกายรอบดึก" : "🏋️ ออกกำลังกาย"),
-      title: isRest ? `วันพักฟื้น: ${workoutDay.title}` : `${workoutDay.title} (${workoutDay.duration})`,
-      body: isRest ? workoutDay.warmup : `ท่าหลักวันนี้: ${exPreview || "ตามตาราง"} • เผาผลาญ ${workoutDay.estBurn}`,
-      tip: isLateWorkout
-        ? "ออกกำลังกายรอบดึกแนะนำเล่นให้จบก่อนนอนอย่างน้อย 1.5 ชม. และคูลดาวน์ยืดเหยียด 5 นาทีเพื่อให้หลับง่าย"
-        : `วางตารางหลังเลิกงาน ${ct.workEnd} น. ได้พอดี จิบน้ำระหว่างเซ็ตให้ครบ`,
-      isWorkoutStep: true,
-      isOtHighlight: isLateWorkout
-    });
+      steps.push({
+        key: "workout",
+        time: `${minToHHMM(workoutMin)} – ${minToHHMM(workoutEndMin)}`,
+        startMin: workoutMin, endMin: workoutEndMin,
+        phase: isRest ? "🧘 พักฟื้นรอบดึก" : "🏋️ ออกกำลังกายรอบดึก",
+        title: isRest ? `วันพักฟื้น: ${workoutDay.title}` : `${workoutDay.title} (${workoutDay.duration})`,
+        body: isRest ? workoutDay.warmup : `ท่าหลักวันนี้: ${exPreview || "ตามตาราง"} • เผาผลาญ ${workoutDay.estBurn}`,
+        tip: "เล่นให้จบก่อนเข้านอนอย่างน้อย 1.5 ชม. และคูลดาวน์ยืดเหยียด 5 นาทีเพื่อให้หลับลึก",
+        isWorkoutStep: true,
+        isOtHighlight: true
+      });
 
-    const postStart = workoutEndMin + 15;
-    steps.push({
-      key: "post_dinner",
-      time: `${minToHHMM(postStart)} – ${minToHHMM(postStart + 35)}`,
-      startMin: postStart, endMin: postStart + 35,
-      phase: isLateWorkout ? "🥛 หลังฝึก (ย่อยง่ายก่อนนอน)" : "💪 หลังออกกำลังกาย + เย็น",
-      title: isLateWorkout
-        ? (isBulk
-            ? `หลังฝึกย่อยง่าย: เวย์โปรตีน 1 สกู๊ป + ขนมปังโฮลวีต 1 แผ่น + ไข่ต้ม 1 ฟอง`
-            : `หลังฝึกเบาๆ ก่อนนอน: นมโปรตีนสูง 0% / เวย์ 1 สกู๊ป + ไข่ต้ม 1–2 ฟอง`)
-        : `มื้อเย็นฟื้นฟูกล้ามเนื้อ (Post-Workout): ${dn.name}`,
-      body: isLateWorkout
-        ? `โปรตีน ~${postP}g ไขมันต่ำ ย่อยไว ไม่หนักท้องก่อนนอนเวลา ${ct.sleep} น. (+ น้ำเปล่า 400 มล.)`
-        : `${dn.desc} (~${dn.kcal} kcal • โปรตีน ${dn.p}g • เป้าหลังฝึก ${postP}g+) + น้ำเปล่า 500 มล.`,
-      tip: isLateWorkout
-        ? "ฝึกเสร็จดึกให้เน้นโปรตีนย่อยง่ายแทนข้าวมื้อใหญ่ เพื่อป้องกันกรดไหลย้อนและหลับสนิท"
-        : dn.tip,
-      isOtHighlight: isLateWorkout
-    });
+      const postStart = workoutEndMin + 10;
+      steps.push({
+        key: "post_workout",
+        mealSlotKey: "post_workout",
+        time: `${minToHHMM(postStart)} – ${minToHHMM(postStart + 25)}`,
+        startMin: postStart, endMin: postStart + 25,
+        phase: "💪 หลังออกกำลังกาย (ย่อยง่าย)",
+        title: `หลังออกกำลังกายก่อนนอน: ${post.meal.name}`,
+        body: `${post.meal.desc} (${post.macroLine}) — โปรตีนดูดซึมไวไม่หนักท้องก่อนนอน ${ct.sleep} น.`,
+        tip: post.meal.tip,
+        isOtHighlight: true
+      });
+    } else {
+      const preMin = Math.max(lunchMin + 120, workoutMin - 50);
+      steps.push({
+        key: "pre_workout",
+        mealSlotKey: "pre_workout",
+        time: `${minToHHMM(preMin)} – ${minToHHMM(preMin + 30)}`,
+        startMin: preMin, endMin: preMin + 30,
+        phase: "🍌 ก่อนออกกำลังกาย",
+        title: `ก่อนออกกำลังกาย (${ct.workout} น.): ${pre.meal.name}`,
+        body: `${pre.meal.desc} (${pre.macroLine})`,
+        tip: pre.meal.tip,
+        isOtHighlight: false
+      });
+
+      steps.push({
+        key: "workout",
+        time: `${minToHHMM(workoutMin)} – ${minToHHMM(workoutEndMin)}`,
+        startMin: workoutMin, endMin: workoutEndMin,
+        phase: isRest ? "🧘 พักฟื้น" : "🏋️ ออกกำลังกาย",
+        title: isRest ? `วันพักฟื้น: ${workoutDay.title}` : `${workoutDay.title} (${workoutDay.duration})`,
+        body: isRest ? workoutDay.warmup : `ท่าหลักวันนี้: ${exPreview || "ตามตาราง"} • เผาผลาญ ${workoutDay.estBurn}`,
+        tip: `จัดรอบฝึกหลังเลิกงาน ${ct.workEnd} น. ได้พอดี จิบน้ำระหว่างเซ็ตให้ครบ`,
+        isWorkoutStep: true,
+        isOtHighlight: false
+      });
+
+      const postStart = workoutEndMin + 10;
+      steps.push({
+        key: "post_workout",
+        mealSlotKey: "post_workout",
+        time: `${minToHHMM(postStart)} – ${minToHHMM(postStart + 25)}`,
+        startMin: postStart, endMin: postStart + 25,
+        phase: "💪 หลังออกกำลังกาย",
+        title: `หลังออกกำลังกายทันที: ${post.meal.name}`,
+        body: `${post.meal.desc} (${post.macroLine})`,
+        tip: post.meal.tip,
+        isOtHighlight: false
+      });
+
+      const dinnerStart = Math.min(sleepMin - 90, postStart + 40);
+      steps.push({
+        key: "dinner",
+        mealSlotKey: "dinner",
+        time: `${minToHHMM(dinnerStart)} – ${minToHHMM(dinnerStart + 45)}`,
+        startMin: dinnerStart, endMin: dinnerStart + 45,
+        phase: "🌙 มื้อเย็น",
+        title: `มื้อเย็น: ${dn.meal.name}`,
+        body: `${dn.meal.desc} (${dn.macroLine})`,
+        tip: dn.meal.tip,
+        isOtHighlight: false
+      });
+    }
   }
 
   steps.push({
@@ -1600,94 +1713,98 @@ function buildCustomTimelineSteps(dayObj, plan, meals, workoutDay, exPreview, po
   return steps.sort((a, b) => a.startMin - b.startMin);
 }
 
-function buildDailyTimelineSteps(dayObj, shift, plan) {
+function buildDailyTimelineSteps(dayObj, shift, plan, todayIso) {
   const dayIdx = dayObj.dayIdx;
-  const modePool = MEALS_DB[state.mealMode] || MEALS_DB.busy;
-  const pickMeal = (slotKey) => {
-    const arr = modePool[slotKey] || modePool.lunch;
-    if (state.pinnedMeals && state.pinnedMeals[slotKey]) {
-      const idx = (state.mealIndices[slotKey] || 0) % arr.length;
-      return arr[idx];
-    }
-    return arr[dayIdx % arr.length];
-  };
+  const isToday = dayObj.iso === todayIso;
+  const todayDowIdx = new Date().getDay() === 0 ? 6 : new Date().getDay() - 1;
+  const dayOffset = ((dayIdx - todayDowIdx) % 7 + 7) % 7;
 
-  const bf = pickMeal("breakfast");
-  const ln = pickMeal("lunch");
-  const pre = pickMeal("pre_workout");
-  const post = pickMeal("post_workout");
-  const sn = post; // alias for bridge/snack uses
-  const dn = pickMeal("dinner");
+  const resolved = getResolvedDaily5Meals(plan, dayOffset, isToday);
+  const bf = resolved.byKey.breakfast;
+  const ln = resolved.byKey.lunch;
+  const pre = resolved.byKey.pre_workout;
+  const post = resolved.byKey.post_workout;
+  const dn = resolved.byKey.dinner;
 
   const weekWorkouts = generateWeeklyWorkouts();
   const workoutDay = weekWorkouts[dayIdx];
   const isRest = workoutDay.isRest;
-  const exPreview = workoutDay.exercises.slice(0, 3).map((e) => e.nameTh.split(" (")[0]).join(" • ");
-  const isBulk = state.goal === "build_muscle";
-  const postP = clamp(Math.round(plan.proteinG * 0.25), 25, 40);
+  const exPreview = workoutDay.exercises.map((e) => e.nameTh.split(" (")[0]).join(" • ");
 
+  let steps;
   if (shift === "custom") {
-    return buildCustomTimelineSteps(dayObj, plan, { bf, ln, sn, dn }, workoutDay, exPreview, postP);
-  }
-
-  if (shift === "ot") {
-    // OT SHIFT: Finishes work at 20:00 (8 PM)
-    return [
+    steps = buildCustomTimelineSteps(dayObj, plan, { bf, ln, pre, post, dn }, workoutDay, exPreview);
+  } else if (shift === "ot") {
+    // OT SHIFT (20:00): All 5 synced meals — Dinner at 17:00 before OT -> Pre-Workout 19:40 -> Workout 20:30 -> Light Post-Workout 21:05!
+    steps = [
       {
         key: "morning",
+        mealSlotKey: "breakfast",
         time: "07:00 – 08:30",
         startMin: 360, endMin: 570,
-        phase: "🌅 เช้า",
-        title: `ตื่นนอน ดื่มน้ำ 500 มล. + มื้อเช้า: ${bf.name}`,
-        body: `${bf.desc} (~${bf.kcal} kcal • โปรตีน ${bf.p}g)`,
-        tip: "วันมีโอทีต้องกินมื้อเช้าที่มีโปรตีนให้ครบ เพื่อไม่ให้น้ำตาลตกและอยากของหวานช่วงบ่าย",
+        phase: "🌅 มื้อเช้า",
+        title: `ตื่นนอน ดื่มน้ำ 500 มล. + มื้อเช้า: ${bf.meal.name}`,
+        body: `${bf.meal.desc} (${bf.macroLine})`,
+        tip: bf.meal.tip,
         isOtHighlight: false
       },
       {
         key: "lunch",
+        mealSlotKey: "lunch",
         time: "12:00 – 13:00",
         startMin: 690, endMin: 840,
-        phase: "☀️ เที่ยง",
-        title: `มื้อกลางวันจัดเต็มพลังงาน: ${ln.name}`,
-        body: `${ln.desc} (~${ln.kcal} kcal • โปรตีน ${ln.p}g • คาร์บ ${ln.c}g)`,
-        tip: "ห้ามอดข้าวเที่ยงในวันมี OT! ควรกินคาร์บและโปรตีนให้พอ และงดกาแฟ/ชาหลัง 14:00 น. เพื่อจะได้หลับง่ายหลังเลิกดึก",
+        phase: "☀️ มื้อเที่ยง",
+        title: `มื้อเที่ยง: ${ln.meal.name}`,
+        body: `${ln.meal.desc} (${ln.macroLine})`,
+        tip: "ห้ามอดข้าวเที่ยงวันมี OT! และงดกาแฟ/ชาหลัง 14:00 น. จะได้หลับง่ายหลังเลิกดึก",
         isOtHighlight: false
       },
       {
-        key: "pre_ot",
+        key: "dinner",
+        mealSlotKey: "dinner",
         time: "17:00 – 17:30",
-        startMin: 990, endMin: 1110,
-        phase: "⚡ ก่อนทำโอที & ก่อนฝึก",
-        title: `มื้อคั่นก่อนทำโอที (Pre-OT Bridge): ${sn.name} + กล้วยหอม 1 ลูก`,
-        body: `${sn.desc} (~${sn.kcal + 95} kcal • โปรตีน ${sn.p + 1}g) — ทำหน้าที่เป็นทั้งมื้อกันหิวช่วงโอทีและพลังงานก่อนออกกำลังกายตอน 2 ทุ่ม!`,
-        tip: "สำคัญมากสำหรับคนทำ OT เลิก 2 ทุ่ม: ถ้าไม่กินมื้อคั่นตอน 5 โมง พอเลิก 2 ทุ่มจะหิวจัดจนตบะแตกหรือไม่มีแรงออกกำลังกายครับ",
+        startMin: 990, endMin: 1080,
+        phase: "🌙 มื้อเย็น (กินก่อนทำ OT)",
+        title: `มื้อเย็นก่อนทำโอที: ${dn.meal.name}`,
+        body: `${dn.meal.desc} (${dn.macroLine}) — ย้ายมื้อเย็นมากินตอน 17:00 ก่อนเริ่ม OT เพื่อไม่ให้หิวจัดและไม่กินหนักตอนดึก!`,
+        tip: "ทริคเด็ดวันมี OT เลิก 2 ทุ่ม: กินมื้อเย็นหลักก่อนทำ OT แล้วค่อยกินโปรตีนเบาๆ หลังออกกำลังกายตอน 3 ทุ่ม แคลอรี่ทั้งวันจะตรงเป๊ะ 100%",
+        isOtHighlight: true
+      },
+      {
+        key: "pre_workout",
+        mealSlotKey: "pre_workout",
+        time: "19:45 – 20:15",
+        startMin: 1170, endMin: 1230,
+        phase: "🍌 ก่อนออกกำลังกาย",
+        title: `ก่อนออกกำลังกาย (ใกล้เลิก OT): ${pre.meal.name}`,
+        body: `${pre.meal.desc} (${pre.macroLine})`,
+        tip: pre.meal.tip,
         isOtHighlight: true
       },
       {
         key: "workout",
         time: "20:30 – 21:00",
-        startMin: 1200, endMin: 1270,
+        startMin: 1230, endMin: 1265,
         phase: isRest ? "🧘 พักฟื้นหลัง OT" : "🏋️ ออกกำลังกายรอบดึก",
         title: isRest
           ? `วันพักฟื้นหลังโอที: ยืดเหยียดคลายคอ-บ่า-ไหล่ 10–15 นาที`
           : `ออกกำลังกายฉบับกระชับหลังเลิก OT: ${workoutDay.title}`,
         body: isRest
           ? workoutDay.warmup
-          : `ลดเวลาเหลือ 20–25 นาที โฟกัสท่าหลัก: ${exPreview || "ตามตาราง"} (ไม่ต้องเล่น HIIT หนักจนหัวใจเต้นแรงเกินก่อนนอน)`,
-        tip: "ทางเลือกถ้าวันไหนเหนื่อย OT มาก: สามารถย้ายรอบฝึกไปเล่น 06:30 น. ตอนเช้า หรือสลับกับวันพักในสัปดาห์เดียวกันได้โดยไม่เสียแผนครับ",
+          : `ท่าหลักวันนี้: ${exPreview || "ตามตาราง"} (เน้นคุณภาพ 20–25 นาที ไม่เล่น HIIT หนักเกินก่อนนอน)`,
+        tip: "ถ้าวันไหนเหนื่อย OT มาก สามารถกดโหมด '⚙️ กำหนดเวลาเอง' ย้ายรอบฝึกไปตอนเช้าแทนได้ครับ",
         isWorkoutStep: true,
         isOtHighlight: true
       },
       {
-        key: "post_dinner",
-        time: "21:10 – 21:35",
-        startMin: 1270, endMin: 1350,
-        phase: "🥛 หลังฝึก / เย็นรอบดึก",
-        title: isBulk
-          ? `หลังฝึกย่อยง่าย: เวย์โปรตีน 1 สกู๊ป + ขนมปังโฮลวีต 1 แผ่น + ไข่ต้ม 1 ฟอง`
-          : `หลังฝึกเบาๆ ไม่หนักท้อง: นมโปรตีนสูง 0% / เวย์โปรตีน 1 สกู๊ป + ไข่ต้ม 1–2 ฟอง`,
-        body: `โปรตีน ~${postP}g ไขมันต่ำ ย่อยไวภายใน 60 นาที ไม่ทำให้ท้องอืดหรือกรดไหลย้อนก่อนนอน (+ น้ำเปล่า 400 มล.)`,
-        tip: "เลิก 2 ทุ่มไม่ควรกินข้าวมื้อใหญ่/ของทอดตอน 3 ทุ่มครึ่ง เพราะเรากินมื้อคั่นตอน 17:00 ไปแล้ว เน้นเติมโปรตีนคลีนซ่อมกล้ามเนื้อก็พอครับ",
+        key: "post_workout",
+        mealSlotKey: "post_workout",
+        time: "21:05 – 21:30",
+        startMin: 1265, endMin: 1350,
+        phase: "💪 หลังออกกำลังกาย",
+        title: `หลังออกกำลังกาย (ย่อยง่ายก่อนนอน): ${post.meal.name}`,
+        body: `${post.meal.desc} (${post.macroLine}) + น้ำเปล่า 400 มล.`,
+        tip: post.meal.tip,
         isOtHighlight: true
       },
       {
@@ -1696,28 +1813,40 @@ function buildDailyTimelineSteps(dayObj, shift, plan) {
         startMin: 1350, endMin: 1440,
         phase: "😴 พักผ่อน",
         title: "อาบน้ำอุ่นคลายกล้ามเนื้อ & นอนหลับ 7–7.5 ชั่วโมง",
-        body: "วางมือถือห่างเตียง 20 นาทีก่อนนอน การนอนดีช่วยลดฮอร์โมนหิว (Ghrelin) และเร่งการเผาผลาญไขมันวันพรุ่งนี้",
+        body: "วางมือถือห่างเตียง 20 นาทีก่อนนอน การนอนดีช่วยลดฮอร์โมนหิวและเร่งการเผาผลาญไขมัน",
         tip: "ดื่มน้ำจิบเล็กน้อยก่อนนอน ไม่ดื่มทีละเยอะจะได้ไม่ตื่นเข้าห้องน้ำกลางดึก",
         isOtHighlight: false
       }
     ];
   } else if (shift === "dayoff") {
-    // DAY OFF / WEEKEND SCHEDULE
-    return [
+    // DAY OFF: All 5 synced meals
+    steps = [
       {
         key: "morning",
-        time: "08:00 – 09:00",
-        startMin: 420, endMin: 570,
-        phase: "🌅 เช้าวันหยุด",
-        title: `ดื่มน้ำ 500 มล. + มื้อเช้า & ก่อนออกกำลังกาย: ${bf.name}`,
-        body: `${bf.desc} (~${bf.kcal} kcal • โปรตีน ${bf.p}g) — ย่อยพอดี 60 นาทีก่อนเริ่มฝึกช่วงสาย`,
-        tip: "วันหยุดออกกำลังกายช่วงสายได้เปรียบมาก เพราะมีแรงเต็มที่และคุมมื้ออาหารได้ง่ายทั้งวัน",
+        mealSlotKey: "breakfast",
+        time: "08:00 – 08:45",
+        startMin: 420, endMin: 540,
+        phase: "🌅 มื้อเช้า",
+        title: `ดื่มน้ำ 500 มล. + มื้อเช้า: ${bf.meal.name}`,
+        body: `${bf.meal.desc} (${bf.macroLine})`,
+        tip: bf.meal.tip,
+        isOtHighlight: false
+      },
+      {
+        key: "pre_workout",
+        mealSlotKey: "pre_workout",
+        time: "09:30 – 09:50",
+        startMin: 540, endMin: 600,
+        phase: "🍌 ก่อนออกกำลังกาย",
+        title: `ก่อนออกกำลังกาย: ${pre.meal.name}`,
+        body: `${pre.meal.desc} (${pre.macroLine})`,
+        tip: pre.meal.tip,
         isOtHighlight: false
       },
       {
         key: "workout",
         time: "10:00 – 10:45",
-        startMin: 570, endMin: 660,
+        startMin: 600, endMin: 650,
         phase: isRest ? "🧘 พักฟื้นวันหยุด" : "🏋️ ออกกำลังกายช่วงสาย",
         title: isRest ? `วันพักฟื้น: ${workoutDay.title}` : `จัดเต็มวันหยุด: ${workoutDay.title} (${workoutDay.duration})`,
         body: isRest ? workoutDay.warmup : `ท่าหลักวันนี้: ${exPreview || "ตามตาราง"} • เผาผลาญ ${workoutDay.estBurn}`,
@@ -1726,33 +1855,36 @@ function buildDailyTimelineSteps(dayObj, shift, plan) {
         isOtHighlight: false
       },
       {
-        key: "post",
-        time: "11:00 – 11:30",
-        startMin: 660, endMin: 720,
+        key: "post_workout",
+        mealSlotKey: "post_workout",
+        time: "10:55 – 11:25",
+        startMin: 650, endMin: 720,
         phase: "💪 หลังออกกำลังกาย",
-        title: isRest ? `ของว่างคุมหิว: ${sn.name}` : `เติมโปรตีนซ่อมกล้ามเนื้อ: ${sn.name} (โปรตีน ~${postP}g)`,
-        body: `${sn.desc} (~${sn.kcal} kcal) + น้ำเปล่า 500 มล.`,
-        tip: "เติมโปรตีนภายใน 60 นาทีหลังฝึกช่วยลดอาการปวดตึงกล้ามเนื้อได้ดีมาก",
+        title: `หลังออกกำลังกายทันที: ${post.meal.name}`,
+        body: `${post.meal.desc} (${post.macroLine}) + น้ำเปล่า 500 มล.`,
+        tip: post.meal.tip,
         isOtHighlight: false
       },
       {
         key: "lunch",
+        mealSlotKey: "lunch",
         time: "13:00 – 14:00",
         startMin: 750, endMin: 900,
-        phase: "☀️ เที่ยง",
-        title: `มื้อกลางวัน: ${ln.name}`,
-        body: `${ln.desc} (~${ln.kcal} kcal • โปรตีน ${ln.p}g • คาร์บ ${ln.c}g)`,
-        tip: "วันหยุดถ้าออกไปกินกับเพื่อน/ครอบครัว ใช้กฎ 80/20 เลือกเมนูโปรตีนเด่นก่อนเสมอ",
+        phase: "☀️ มื้อเที่ยง",
+        title: `มื้อเที่ยง: ${ln.meal.name}`,
+        body: `${ln.meal.desc} (${ln.macroLine})`,
+        tip: ln.meal.tip,
         isOtHighlight: false
       },
       {
         key: "dinner",
+        mealSlotKey: "dinner",
         time: "18:30 – 19:30",
         startMin: 1080, endMin: 1200,
-        phase: "🌙 เย็น",
-        title: `มื้อเย็นย่อยง่าย: ${dn.name}`,
-        body: `${dn.desc} (~${dn.kcal} kcal • โปรตีน ${dn.p}g)`,
-        tip: "เตรียมของกินหรือวางแผนเมนูสำหรับวันจันทร์ล่วงหน้า ช่วยให้คุมอาหารสัปดาห์หน้าสบายขึ้นเยอะ",
+        phase: "🌙 มื้อเย็น",
+        title: `มื้อเย็น: ${dn.meal.name}`,
+        body: `${dn.meal.desc} (${dn.macroLine})`,
+        tip: dn.meal.tip,
         isOtHighlight: false
       },
       {
@@ -1767,63 +1899,72 @@ function buildDailyTimelineSteps(dayObj, shift, plan) {
       }
     ];
   } else {
-    // NORMAL WORKDAY: Finishes work at 17:00 (5 PM)
-    return [
+    // NORMAL WORKDAY (17:00): All 5 synced meals separated clearly!
+    steps = [
       {
         key: "morning",
+        mealSlotKey: "breakfast",
         time: "07:00 – 08:30",
         startMin: 360, endMin: 570,
-        phase: "🌅 เช้า",
-        title: `ตื่นนอน ดื่มน้ำ 500 มล. + มื้อเช้า: ${bf.name}`,
-        body: `${bf.desc} (~${bf.kcal} kcal • โปรตีน ${bf.p}g • คาร์บ ${bf.c}g)`,
-        tip: bf.tip,
+        phase: "🌅 มื้อเช้า",
+        title: `ตื่นนอน ดื่มน้ำ 500 มล. + มื้อเช้า: ${bf.meal.name}`,
+        body: `${bf.meal.desc} (${bf.macroLine})`,
+        tip: bf.meal.tip,
         isOtHighlight: false
       },
       {
         key: "lunch",
+        mealSlotKey: "lunch",
         time: "12:00 – 13:00",
         startMin: 690, endMin: 840,
-        phase: "☀️ เที่ยง",
-        title: `มื้อกลางวัน: ${ln.name}`,
-        body: `${ln.desc} (~${ln.kcal} kcal • โปรตีน ${ln.p}g • คาร์บ ${ln.c}g)`,
-        tip: "หากกินโรงอาหาร/กับข้าวถาด กดเข้าไปให้ระบบช่วยเลือกในแท็บ 'คุมอาหาร' ได้เลย",
+        phase: "☀️ มื้อเที่ยง",
+        title: `มื้อเที่ยง: ${ln.meal.name}`,
+        body: `${ln.meal.desc} (${ln.macroLine})`,
+        tip: ln.meal.tip,
         isOtHighlight: false
       },
       {
         key: "pre_workout",
+        mealSlotKey: "pre_workout",
         time: "16:00 – 16:30",
         startMin: 930, endMin: 1050,
         phase: "🍌 ก่อนออกกำลังกาย",
-        title: isRest
-          ? `ของว่างบ่ายคุมหิว: ${sn.name}`
-          : `ก่อนเลิกงาน 17:00 (Pre-Workout): กล้วยหอม 1 ลูก / ขนมปังโฮลวีต 1 แผ่น + น้ำเปล่า`,
-        body: isRest
-          ? `${sn.desc} (~${sn.kcal} kcal • โปรตีน ${sn.p}g)`
-          : `~110–150 kcal (คาร์บย่อยง่าย 25–30g ไขมันต่ำ) — กินช่วงบ่าย 4 โมงพอดี พอเลิกงาน 5 โมงไปออกกำลังกายจะมีแรงเต็มที่และไม่จุก!`,
-        tip: "เลี่ยงของทอด ชานมไข่มุก หรือกินอิ่มจัดก่อนออกกำลังกาย",
+        title: `ก่อนออกกำลังกาย (ก่อนเลิก 17:00): ${pre.meal.name}`,
+        body: `${pre.meal.desc} (${pre.macroLine})`,
+        tip: pre.meal.tip,
         isOtHighlight: false
       },
       {
         key: "workout",
         time: "17:45 – 18:30",
-        startMin: 1050, endMin: 1125,
+        startMin: 1050, endMin: 1110,
         phase: isRest ? "🚶 พักฟื้นหลังเลิกงาน" : "🏋️ ออกกำลังกายหลังเลิกงาน 17:00",
         title: isRest ? `วันพักฟื้น: ${workoutDay.title}` : `${workoutDay.title} (${workoutDay.duration})`,
-        body: isRest
-          ? workoutDay.warmup
-          : `ท่าหลักวันนี้: ${exPreview || "ตามตาราง"} • เผาผลาญ ${workoutDay.estBurn}`,
+        body: isRest ? workoutDay.warmup : `ท่าหลักวันนี้: ${exPreview || "ตามตาราง"} • เผาผลาญ ${workoutDay.estBurn}`,
         tip: "เลิกงาน 17:00 เป็นช่วงเวลาทองของการออกกำลังกาย ช่วยคลายเครียดจากงานและทำให้นอนหลับลึกขึ้นมาก",
         isWorkoutStep: true,
         isOtHighlight: false
       },
       {
-        key: "post_dinner",
-        time: "18:45 – 19:30",
-        startMin: 1125, endMin: 1230,
-        phase: "💪 หลังออกกำลังกาย + เย็น",
-        title: `มื้อเย็นฟื้นฟูกล้ามเนื้อ (Post-Workout): ${dn.name}`,
-        body: `${dn.desc} (~${dn.kcal} kcal • โปรตีน ${dn.p}g • เป้าหลังฝึก ${postP}g+) + ดื่มน้ำ 500 มล.`,
-        tip: dn.tip,
+        key: "post_workout",
+        mealSlotKey: "post_workout",
+        time: "18:35 – 18:55",
+        startMin: 1110, endMin: 1140,
+        phase: "💪 หลังออกกำลังกาย",
+        title: `หลังออกกำลังกายทันที: ${post.meal.name}`,
+        body: `${post.meal.desc} (${post.macroLine}) + น้ำเปล่า 500 มล.`,
+        tip: post.meal.tip,
+        isOtHighlight: false
+      },
+      {
+        key: "dinner",
+        mealSlotKey: "dinner",
+        time: "19:15 – 20:00",
+        startMin: 1140, endMin: 1230,
+        phase: "🌙 มื้อเย็น",
+        title: `มื้อเย็น: ${dn.meal.name}`,
+        body: `${dn.meal.desc} (${dn.macroLine})`,
+        tip: dn.meal.tip,
         isOtHighlight: false
       },
       {
@@ -1838,6 +1979,8 @@ function buildDailyTimelineSteps(dayObj, shift, plan) {
       }
     ];
   }
+
+  return { steps, totals: resolved.totals, isToday };
 }
 
 function renderDailyScheduleTab(plan) {
@@ -1891,7 +2034,9 @@ function renderDailyScheduleTab(plan) {
     stripEl.querySelectorAll("[data-cal-iso]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.selectedCalendarDate = btn.dataset.calIso;
-        renderDailyScheduleTab(calculatePlan());
+        const nowPlan = calculatePlan();
+        renderDailyScheduleTab(nowPlan);
+        renderTimelineTab(nowPlan);
         saveState();
       });
     });
@@ -1974,7 +2119,9 @@ function renderDailyScheduleTab(plan) {
           state.customTimes = state.customTimes || {};
           state.customTimes[activeDayObj.iso] = { ...DEFAULT_CUSTOM_TIME };
         }
-        renderDailyScheduleTab(calculatePlan());
+        const nowPlan = calculatePlan();
+        renderDailyScheduleTab(nowPlan);
+        renderTimelineTab(nowPlan);
         saveState();
         const lblMap = {
           ot: "โหมดมี OT เลิก 20:00 น.",
@@ -2042,12 +2189,25 @@ function renderDailyScheduleTab(plan) {
 function renderDailyTimelineOnly(activeDayObj, activeShift, plan, todayIso) {
   const timelineWrap = document.getElementById("dailyTimelineWrap");
   if (timelineWrap) {
-    const steps = buildDailyTimelineSteps(activeDayObj, activeShift, plan);
+    const built = buildDailyTimelineSteps(activeDayObj, activeShift, plan, todayIso);
+    const steps = built.steps;
+    const totals = built.totals;
     const now = new Date();
     const nowMin = now.getHours() * 60 + now.getMinutes();
     const isToday = activeDayObj.iso === todayIso;
 
-    timelineWrap.innerHTML = steps.map((st) => {
+    const summaryBarHtml = `
+      <div class="canteen-budget-bar" style="margin-bottom:4px;">
+        <div>
+          🥗 <strong>ซิงก์ครบ 5 มื้อจากหน้าคุมอาหาร:</strong>
+          <strong class="num text-emerald">${formatNum(totals.kcal)} kcal</strong>
+          <span class="muted">(โปรตีน ${totals.p}g • คาร์บ ${totals.c}g • ไขมัน ${totals.f}g)</span>
+        </div>
+        <button type="button" class="link-btn" id="jumpToNutritionFromDaily">🔄 เปลี่ยน/สลับเมนูในหน้าคุมอาหาร →</button>
+      </div>
+    `;
+
+    timelineWrap.innerHTML = summaryBarHtml + steps.map((st) => {
       const checkKey = `${activeDayObj.iso}_${st.key}`;
       const isDone = Boolean(state.dailyChecks && state.dailyChecks[checkKey]);
       const isNow = isToday && nowMin >= st.startMin && nowMin < st.endMin;
@@ -2072,10 +2232,36 @@ function renderDailyTimelineOnly(activeDayObj, activeShift, plan, todayIso) {
                 <button type="button" class="btn btn-outline btn-sm" data-open-workout-day="${activeDayObj.dayIdx}">🏋️ เปิดดูท่าเล่น & น้ำหนักของวันนี้ →</button>
               </div>
             ` : ""}
+            ${st.mealSlotKey && isToday ? `
+              <div class="routine-actions">
+                <button type="button" class="btn btn-outline btn-sm" data-quick-swap-daily="${st.mealSlotKey}">🔄 สลับเมนูมื้อนี้</button>
+              </div>
+            ` : ""}
           </div>
         </article>
       `;
     }).join("");
+
+    const jumpNutri = document.getElementById("jumpToNutritionFromDaily");
+    if (jumpNutri) {
+      jumpNutri.addEventListener("click", () => switchTab("nutrition"));
+    }
+
+    timelineWrap.querySelectorAll("[data-quick-swap-daily]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const slot = btn.dataset.quickSwapDaily;
+        if (state.customMeals && state.customMeals[slot]) {
+          delete state.customMeals[slot];
+        } else {
+          state.mealIndices[slot] = (state.mealIndices[slot] || 0) + 1;
+        }
+        const nowPlan = calculatePlan();
+        renderNutritionTab(nowPlan);
+        renderDailyTimelineOnly(activeDayObj, activeShift, nowPlan, todayIso);
+        saveState();
+        showToast("สลับเมนูมื้อนี้แล้ว (ซิงก์ตรงกับหน้าคุมอาหารทันที!)");
+      });
+    });
 
     timelineWrap.querySelectorAll("[data-daily-check]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2095,7 +2281,9 @@ function renderDailyTimelineOnly(activeDayObj, activeShift, plan, todayIso) {
             showToast(`ยกเลิกสถานะ "ฝึกแล้ว" วันที่ ${formatThaiDate(activeDayObj.iso)} เรียบร้อย`);
           }
         }
-        renderDailyScheduleTab(calculatePlan());
+        const nowPlan = calculatePlan();
+        renderDailyScheduleTab(nowPlan);
+        renderTimelineTab(nowPlan);
         saveState();
       });
     });
@@ -2686,56 +2874,14 @@ function renderNutritionTab(plan) {
   document.getElementById("waterStatusText").textContent =
     `ดื่มแล้ว ${state.waterCount} / ${totalGlasses} แก้ว (${drunkLiters} ลิตร)`;
 
-  // Select 5 daily meals (Breakfast, Lunch, Pre-Workout, Post-Workout, Dinner)
-  const modePool = MEALS_DB[state.mealMode] || MEALS_DB.busy;
-  const slots = [
-    { key: "breakfast", label: "มื้อเช้า (07:00 – 09:00)", icon: "🌅", slotClass: "", repeatTag: "✅ กินซ้ำทุกวันได้", repeatBadgeClass: "badge--emerald" },
-    { key: "lunch", label: "มื้อเที่ยง (12:00 – 13:30)", icon: "☀️", slotClass: "", repeatTag: "🔄 ควรสลับเมนู", repeatBadgeClass: "badge--blue" },
-    { key: "pre_workout", label: "ก่อนออกกำลังกาย (20–60 นาทีก่อนฝึก)", icon: "🍌", slotClass: "meal-slot--pre", repeatTag: "✅ กินซ้ำทุกวันได้", repeatBadgeClass: "badge--emerald" },
-    { key: "post_workout", label: "หลังออกกำลังกาย (ภายใน 30–60 นาที)", icon: "💪", slotClass: "meal-slot--post", repeatTag: "✅ กินซ้ำทุกวันได้", repeatBadgeClass: "badge--emerald" },
-    { key: "dinner", label: "มื้อเย็น (18:30 – 20:00)", icon: "🌙", slotClass: "meal-slot--dinner", repeatTag: "🔄 ควรสลับเมนู", repeatBadgeClass: "badge--blue" }
-  ];
-
-  const pickedBase = slots.map((s) => {
-    const custom = state.customMeals && state.customMeals[s.key];
-    const list = modePool[s.key] || [];
-    const curIdx = (state.mealIndices[s.key] || 0) % Math.max(1, list.length);
-    if (custom) {
-      return { ...s, meal: custom, isCustom: true, totalChoices: list.length, curNum: curIdx + 1 };
-    }
-    return { ...s, meal: list[curIdx], isCustom: false, totalChoices: list.length, curNum: curIdx + 1 };
-  });
-
-  const nonCustomSum = pickedBase
-    .filter((i) => !i.isCustom)
-    .reduce((acc, item) => acc + item.meal.kcal, 0);
-  const customSum = pickedBase
-    .filter((i) => i.isCustom)
-    .reduce((acc, item) => acc + item.meal.kcal, 0);
-  const remainingTarget = Math.max(400, plan.targetCalories - customSum);
-
-  // Portion scale factor only for generated meals so custom canteen meals keep their realistic calories
-  const scale = nonCustomSum > 0
-    ? clamp(remainingTarget / nonCustomSum, 0.8, 1.45)
-    : 1;
-  let portionBadge = "สัดส่วนมาตรฐาน 1 ที่";
-  if (scale >= 1.15) portionBadge = `เพิ่มข้าว/โปรตีน +${Math.round((scale - 1) * 100)}% ตามเป้า`;
-  else if (scale <= 0.9) portionBadge = `ลดข้าวลงเล็กน้อย ${Math.round((1 - scale) * 100)}% ตามเป้า`;
-
-  let sumKcal = 0, sumP = 0, sumC = 0, sumF = 0;
+  // Select 5 daily meals using shared single-source-of-truth resolver
+  const resolved = getResolvedDaily5Meals(plan, 0, true);
+  const { list: resolvedList, portionBadge, totals } = resolved;
 
   const mealsGrid = document.getElementById("mealsGrid");
-  mealsGrid.innerHTML = pickedBase.map((item) => {
-    const mult = item.isCustom ? 1 : scale;
-    const kcal = Math.round((item.meal.kcal * mult) / 5) * 5;
-    const p = Math.round(item.meal.p * mult);
-    const c = Math.round(item.meal.c * mult);
-    const f = Math.round(item.meal.f * mult);
-    sumKcal += kcal; sumP += p; sumC += c; sumF += f;
-    const isPinned = Boolean(state.pinnedMeals && state.pinnedMeals[item.key]);
-
+  mealsGrid.innerHTML = resolvedList.map((item) => {
     return `
-      <div class="meal-card ${item.isCustom ? "meal-card--custom" : ""} ${isPinned ? "meal-card--pinned" : ""}">
+      <div class="meal-card ${item.isCustom ? "meal-card--custom" : ""} ${item.isPinned ? "meal-card--pinned" : ""}">
         <div class="meal-card-top">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span class="meal-slot ${item.slotClass}">${item.icon} ${item.label}</span>
@@ -2743,8 +2889,8 @@ function renderNutritionTab(plan) {
             ${item.isCustom ? `<span class="badge badge--emerald">🍱 จากโรงอาหาร</span>` : ""}
           </div>
           <div class="meal-card-controls">
-            <button type="button" class="btn btn-pin btn-sm ${isPinned ? "active" : ""}" data-pin-meal="${item.key}" title="ล็อกเมนูนี้ไว้กินซ้ำทุกวัน (จะไม่เปลี่ยนตอนกดสุ่มชุดใหม่)">
-              ${isPinned ? "📌 ล็อกไว้แล้ว" : "📌 ล็อกกินซ้ำ"}
+            <button type="button" class="btn btn-pin btn-sm ${item.isPinned ? "active" : ""}" data-pin-meal="${item.key}" title="ล็อกเมนูนี้ไว้กินซ้ำทุกวัน (จะไม่เปลี่ยนตอนกดสุ่มชุดใหม่)">
+              ${item.isPinned ? "📌 ล็อกไว้แล้ว" : "📌 ล็อกกินซ้ำ"}
             </button>
             <button type="button" class="btn btn-outline btn-sm" data-swap="${item.key}">
               ${item.isCustom ? "↩️ กลับเมนูแนะนำ" : `🔄 สลับเมนู (${item.curNum}/${item.totalChoices})`}
@@ -2754,10 +2900,10 @@ function renderNutritionTab(plan) {
         <div class="meal-name">${escapeHtml(item.meal.name)}</div>
         <p class="meal-desc">${escapeHtml(item.meal.desc)}</p>
         <div class="meal-macros">
-          <div class="meal-macro-item"><strong>${kcal}</strong><span>kcal</span></div>
-          <div class="meal-macro-item"><strong class="text-emerald">${p}g</strong><span>โปรตีน</span></div>
-          <div class="meal-macro-item"><strong class="text-blue">${c}g</strong><span>คาร์บ</span></div>
-          <div class="meal-macro-item"><strong class="text-amber">${f}g</strong><span>ไขมัน</span></div>
+          <div class="meal-macro-item"><strong>${item.kcal}</strong><span>kcal</span></div>
+          <div class="meal-macro-item"><strong class="text-emerald">${item.p}g</strong><span>โปรตีน</span></div>
+          <div class="meal-macro-item"><strong class="text-blue">${item.c}g</strong><span>คาร์บ</span></div>
+          <div class="meal-macro-item"><strong class="text-amber">${item.f}g</strong><span>ไขมัน</span></div>
         </div>
         <div class="meal-tip">💡 ${escapeHtml(item.meal.tip)}</div>
       </div>
@@ -2814,8 +2960,8 @@ function renderNutritionTab(plan) {
   document.getElementById("mealTotalCompare").innerHTML = `
     <div>
       <strong>รวมเมนู 5 มื้อวันนี้:</strong>
-      <span class="num">${formatNum(sumKcal)} kcal</span>
-      <span class="muted">(P ${sumP}g • C ${sumC}g • F ${sumF}g)</span>
+      <span class="num">${formatNum(totals.kcal)} kcal</span>
+      <span class="muted">(P ${totals.p}g • C ${totals.c}g • F ${totals.f}g)</span>
     </div>
     <span class="badge badge--emerald">${portionBadge}</span>
   `;
@@ -3406,7 +3552,9 @@ function renderCanteenResults(plan) {
           f: comboObj.f,
           tip: comboObj.tip
         };
-        renderNutritionTab(calculatePlan());
+        const nowPlan = calculatePlan();
+        renderNutritionTab(nowPlan);
+        renderDailyScheduleTab(nowPlan);
         saveState();
         showToast(`เพิ่มชุดข้าวราด 2 อย่างลงใน${slotNames[slot]}แล้ว!`);
       });
@@ -3433,7 +3581,9 @@ function renderCanteenResults(plan) {
         f: chosen.f,
         tip: `${tipPrefix} ${chosen.activeTip}`
       };
-      renderNutritionTab(calculatePlan());
+      const nowPlan = calculatePlan();
+      renderNutritionTab(nowPlan);
+      renderDailyScheduleTab(nowPlan);
       saveState();
       showToast(`เพิ่ม "${chosen.name}" ลงใน${slotNames[slot]}แล้ว!`);
     });
@@ -3452,6 +3602,7 @@ function renderTimelineTab(plan) {
   document.getElementById("paceBadge").textContent = plan.paceText;
 
   renderProjectionChart(startW, endW, plan.weeks);
+  renderWeekly7DayChart(plan);
   renderFormulaAndAdaptiveCoach(plan, startW, endW);
 
   // Outcome summary card
@@ -3540,6 +3691,175 @@ function renderTimelineTab(plan) {
   renderCheckinList();
 }
 
+function renderWeekly7DayChart(plan) {
+  const card = document.getElementById("weekly7DayChartCard");
+  if (!card) return;
+
+  const weekOffset = Number(state.dailyWeekOffset) || 0;
+  const weekDates = getRealWeekDates(weekOffset);
+  const todayIso = toLocalIsoDate(new Date());
+  const doneWorkoutDates = new Set((state.workoutHistory || []).map((h) => h.date));
+
+  const dayData = weekDates.map((d) => {
+    const shift = getShiftForDate(d.iso, d.dayIdx);
+    const built = buildDailyTimelineSteps(d, shift, plan, todayIso);
+    const totalSteps = built.steps.length || 7;
+    let doneSteps = 0;
+    built.steps.forEach((st) => {
+      const k = `${d.iso}_${st.key}`;
+      if (state.dailyChecks && state.dailyChecks[k]) doneSteps++;
+    });
+    const workoutDone = doneWorkoutDates.has(d.iso) || Boolean(state.dailyChecks && state.dailyChecks[`${d.iso}_workout`]);
+    if (workoutDone && doneSteps === 0) doneSteps = 1;
+    const pct = Math.min(100, Math.round((doneSteps / totalSteps) * 100));
+    return {
+      ...d,
+      shift,
+      doneSteps,
+      totalSteps,
+      pct,
+      workoutDone,
+      isToday: d.iso === todayIso
+    };
+  });
+
+  const avgPct = Math.round(dayData.reduce((a, b) => a + b.pct, 0) / 7);
+  const workoutsCompleted = dayData.filter((d) => d.workoutDone).length;
+  const rangeTitle = `${weekDates[0].dateNum} ${weekDates[0].monthShort} – ${weekDates[6].dateNum} ${weekDates[6].monthShort} ${weekDates[6].yearTh}`;
+
+  // Build crisp SVG 7-day bar chart
+  const W = 680, H = 240;
+  const padL = 44, padR = 20, padT = 34, padB = 46;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const colW = plotW / 7;
+  const barW = Math.min(48, colW * 0.56);
+
+  const mapY = (pct) => padT + plotH - (pct / 100) * plotH;
+  const target80Y = mapY(80);
+
+  const barsSvg = dayData.map((d, idx) => {
+    const cx = padL + colW * idx + colW / 2;
+    const bx = cx - barW / 2;
+    const visualPct = Math.max(4, d.pct); // tiny visible baseline when 0%
+    const bh = (visualPct / 100) * plotH;
+    const by = padT + plotH - bh;
+    const fill = d.pct >= 70 || d.workoutDone
+      ? "#059669"
+      : (d.pct > 0 ? "#2563EB" : "#E2E8F0");
+    const pctTextY = Math.max(16, by - 8);
+
+    return `
+      <g>
+        ${d.isToday ? `<rect x="${(cx - colW * 0.44).toFixed(1)}" y="${padT - 8}" width="${(colW * 0.88).toFixed(1)}" height="${plotH + 14}" rx="10" fill="#ECFDF5" opacity="0.65" />` : ""}
+        <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="8" fill="${fill}" />
+        <text x="${cx.toFixed(1)}" y="${pctTextY.toFixed(1)}" text-anchor="middle" fill="${d.pct > 0 ? "#0F172A" : "#94A3B8"}" font-size="11" font-weight="700" font-family="Outfit, sans-serif">${d.pct}%</text>
+        ${d.workoutDone ? `<text x="${cx.toFixed(1)}" y="${Math.max(12, pctTextY - 12).toFixed(1)}" text-anchor="middle" fill="#059669" font-size="10" font-weight="700" font-family="Prompt, sans-serif">✓ ฝึกแล้ว</text>` : ""}
+        <text x="${cx.toFixed(1)}" y="${H - 24}" text-anchor="middle" fill="${d.isToday ? "#059669" : "#0F172A"}" font-size="11.5" font-weight="${d.isToday ? "700" : "600"}" font-family="Prompt, sans-serif">${d.dowShort} ${d.dateNum}</text>
+        <text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#64748B" font-size="9.5" font-family="Prompt, sans-serif">${d.doneSteps}/${d.totalSteps} ช่วง</text>
+      </g>
+    `;
+  }).join("");
+
+  card.innerHTML = `
+    <div class="card-header-inline">
+      <div>
+        <span class="step-badge">📊 7-DAY PLAN TRACKER</span>
+        <h3>กราฟความสม่ำเสมอตามแผน 7 วัน (${rangeTitle})</h3>
+        <p class="muted small">คำนวณสดจากการติ๊กเช็คแต่ละช่วงเวลาในหน้า <strong>📅 แผนรายวัน</strong> และประวัติฝึกซ้อมจริง</p>
+      </div>
+      <div class="weekly-chart-stats">
+        <span class="badge badge--emerald num">เฉลี่ยสัปดาห์นี้ ${avgPct}%</span>
+        <span class="badge badge--blue num">🏋️ ฝึกแล้ว ${workoutsCompleted} / ${plan.daysPerWeek} วัน</span>
+        <button type="button" class="btn btn-outline btn-sm" id="jumpDailyFrom7DayChart">📅 ไปติ๊กแผนวันนี้ →</button>
+      </div>
+    </div>
+    <div class="chart-legend">
+      <span class="legend-item"><span class="legend-line" style="background:#059669;"></span> ทำครบเกณฑ์ / ฝึกแล้ว</span>
+      <span class="legend-item"><span class="legend-line" style="background:#2563EB;"></span> กำลังทำตามแผน</span>
+      <span class="legend-item"><span class="legend-line" style="background:#EA580C;"></span> เส้นเป้าเห็นผลจริง (80%)</span>
+    </div>
+    <div class="weekly-chart-svg-wrap">
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="กราฟความสม่ำเสมอตามแผน 7 วัน">
+        ${[0, 25, 50, 75, 100].map((v) => `
+          <line x1="${padL}" y1="${mapY(v).toFixed(1)}" x2="${W - padR}" y2="${mapY(v).toFixed(1)}" stroke="#E2E8F0" stroke-dasharray="4 4" />
+          <text x="${padL - 8}" y="${(mapY(v) + 4).toFixed(1)}" text-anchor="end" fill="#64748B" font-size="10.5" font-family="Outfit, sans-serif">${v}%</text>
+        `).join("")}
+
+        <line x1="${padL}" y1="${target80Y.toFixed(1)}" x2="${W - padR}" y2="${target80Y.toFixed(1)}" stroke="#EA580C" stroke-width="1.8" stroke-dasharray="6 4" />
+        <text x="${W - padR}" y="${(target80Y - 5).toFixed(1)}" text-anchor="end" fill="#C2410C" font-size="10" font-weight="600" font-family="Prompt, sans-serif">เป้าเห็นผล 80%</text>
+
+        ${barsSvg}
+      </svg>
+    </div>
+  `;
+
+  const jumpBtn = document.getElementById("jumpDailyFrom7DayChart");
+  if (jumpBtn) {
+    jumpBtn.addEventListener("click", () => switchTab("daily"));
+  }
+}
+
+function get7DayAdherenceStats(plan) {
+  const weekOffset = Number(state.dailyWeekOffset) || 0;
+  const weekDates = getRealWeekDates(weekOffset);
+  const todayIso = toLocalIsoDate(new Date());
+  const doneWorkoutDates = new Set((state.workoutHistory || []).map((h) => h.date));
+
+  let totalAllSteps = 0;
+  let doneAllSteps = 0;
+  let totalMealSteps = 0;
+  let doneMealSteps = 0;
+  let workoutsDone = 0;
+
+  weekDates.forEach((d) => {
+    const shift = getShiftForDate(d.iso, d.dayIdx);
+    const built = buildDailyTimelineSteps(d, shift, plan, todayIso);
+    const isW = doneWorkoutDates.has(d.iso) || Boolean(state.dailyChecks && state.dailyChecks[`${d.iso}_workout`]);
+    if (isW) workoutsDone++;
+
+    built.steps.forEach((st) => {
+      totalAllSteps++;
+      const checked = Boolean(state.dailyChecks && state.dailyChecks[`${d.iso}_${st.key}`]) || (st.isWorkoutStep && isW);
+      if (checked) doneAllSteps++;
+      if (st.mealSlotKey) {
+        totalMealSteps++;
+        if (checked) doneMealSteps++;
+      }
+    });
+  });
+
+  const adherencePct = totalAllSteps > 0 ? Math.round((doneAllSteps / totalAllSteps) * 100) : 0;
+  const mealAdherencePct = totalMealSteps > 0 ? Math.round((doneMealSteps / totalMealSteps) * 100) : 0;
+
+  const resolvedMeals = getResolvedDaily5Meals(plan, 0, true);
+  const mealKcal = resolvedMeals.totals.kcal;
+  const mealProtein = resolvedMeals.totals.p;
+  const mealDiffFromTarget = mealKcal - plan.targetCalories;
+
+  // Estimate real weekly energy balance from actual 5-meal plan & completed workouts this week
+  const avgBurnPerSession = state.lifestyle === "flexible" ? 360 : 250;
+  const baseNoWorkoutTdee = Math.round(plan.bmr * (Number(state.activity) || 1.375));
+  const actualWeeklyTdee = baseNoWorkoutTdee * 7 + workoutsDone * avgBurnPerSession;
+  const actualWeeklyIntake = mealKcal * 7;
+  const weeklyBalanceKcal = actualWeeklyIntake - actualWeeklyTdee;
+  const estKgPerWeekFromPlan = Number((weeklyBalanceKcal / 7700).toFixed(2));
+
+  return {
+    adherencePct,
+    mealAdherencePct,
+    doneMealSteps,
+    totalMealSteps,
+    workoutsDone,
+    targetWorkouts: plan.daysPerWeek,
+    mealKcal,
+    mealProtein,
+    mealDiffFromTarget,
+    weeklyBalanceKcal,
+    estKgPerWeekFromPlan
+  };
+}
+
 function renderFormulaAndAdaptiveCoach(plan, startW, endW) {
   // 1. Transparent formula explanation
   const formulaEl = document.getElementById("formulaNote");
@@ -3550,153 +3870,128 @@ function renderFormulaAndAdaptiveCoach(plan, startW, endW) {
     formulaEl.innerHTML = `
       <strong>📐 ที่มาของตัวเลข ${plan.weeks} สัปดาห์ (ประมาณการทางทฤษฎี):</strong>
       ไขมัน 1 กก. ≈ พลังงานสะสม <strong>7,700 kcal</strong> • แผนนี้แคลอรี่ต่างจาก TDEE วันละ <strong>${plan.actualDelta > 0 ? "+" : ""}${plan.actualDelta} kcal</strong> (≈ ${formatNum(weeklyKcal)} kcal/สัปดาห์ ≈ <strong>${theoryKgWk} กก./สัปดาห์</strong>)
-      <br/><span class="muted">⚠️ ร่างกายแต่ละคนเผาผลาญต่างจากสูตร ±10–15% จึงต้องบันทึกน้ำหนักจริงทุกสัปดาห์ด้านล่าง เพื่อให้ระบบตรวจผลจริงและปรับแคลอรี่ให้แม่นยำครับ</span>
+      <br/><span class="muted">💡 ระบบวิเคราะห์ด้านล่างจะคำนวณผลลัพธ์จริงจาก <strong>การกิน 5 มื้อ + แผน 7 วัน + น้ำหนักที่ชั่งจริง</strong> ควบคู่กัน</span>
     `;
   }
 
-  // 2. Adaptive Reality Check Coach
+  // 2. Adaptive Reality Check Coach (Eating + 7-Day Plan + Real Scale Weight)
   const coachEl = document.getElementById("adaptiveCoachCard");
   if (!coachEl) return;
 
+  const stats7 = get7DayAdherenceStats(plan);
   const sorted = [...(state.checkins || [])].sort((a, b) => a.date.localeCompare(b.date));
   const calAdj = Number(state.calorieCalibration) || 0;
+  const isLosingGoal = state.goal === "lose_fat" || endW < startW;
 
-  if (sorted.length < 2) {
-    coachEl.innerHTML = `
-      <div class="adaptive-grid">
-        <div>
-          <span class="step-badge">🔬 ADAPTIVE REALITY CHECK</span>
-          <h3 style="margin-bottom:6px;">โปรแกรมจะรู้ได้อย่างไรว่าคุณลดได้จริงไหม?</h3>
-          <p class="muted small">
-            ตัวเลข <strong>${plan.weeks} สัปดาห์</strong> เป็น "แผนตั้งต้นจากสมการพลังงาน" เท่านั้น — โปรแกรมจะรู้ผลจริงได้เมื่อคุณ<strong>บันทึกน้ำหนักอย่างน้อย 2 ครั้ง (ห่างกัน 1–2 สัปดาห์)</strong> จากนั้นระบบจะคำนวณอัตราการลดจริงของคุณ เทียบกับกราฟคาดการณ์ และแจ้งทันทีว่าต้องคงแผนเดิมหรือปรับแคลอรี่ครับ
-          </p>
-          <div class="adaptive-metrics">
-            <div class="adaptive-metric-box">
-              <span>จำนวนบันทึกตอนนี้</span>
-              <strong>${sorted.length} / 2 ครั้ง</strong>
-            </div>
-            <div class="adaptive-metric-box">
-              <span>วิธีชั่งที่แม่นยำ</span>
-              <strong>ตื่นนอน เช้าวันอาทิตย์</strong>
-            </div>
-            <div class="adaptive-metric-box">
-              <span>ตัวชี้วัดเสริม</span>
-              <strong>รอบเอว (ซม.)</strong>
-            </div>
-          </div>
-        </div>
-        <div class="adaptive-action-box">
-          <strong>💡 ทำไมต้องชั่งเทียบกับกราฟทุก 1–2 สัปดาห์?</strong>
-          <p class="muted small">
-            • ถ้าน้ำหนักจริง<strong>ลดตรงเส้นเขียว</strong> = แคลอรี่ ${formatNum(plan.targetCalories)} kcal แม่นแล้ว ทำต่อได้เลย<br/>
-            • ถ้าน้ำหนักจริง<strong>นิ่งเกิน 2 สัปดาห์</strong> = ระบบจะแนะนำลดแคลอรี่ -150 kcal หรือเพิ่มเดิน +2,500 ก้าวทันที<br/>
-            • ถ้าน้ำหนักนิ่งแต่<strong>รอบเอวลดลง</strong> = ไขมันลดจริงและกล้ามเนื้อกำลังเพิ่ม!
-          </p>
-          ${calAdj !== 0 ? `<button type="button" class="btn btn-outline btn-sm" id="resetCalibrationBtn">รีเซ็ตค่าปรับจูนแคลอรี่ (${calAdj > 0 ? "+" : ""}${calAdj} kcal)</button>` : ""}
-        </div>
-      </div>
-    `;
-  } else {
+  // Optional scale weight metrics if >= 2 weigh-ins exist
+  let hasWeighIns = sorted.length >= 2;
+  let actualDelta = 0, actualRate = 0, daysElapsed = 0;
+  if (hasWeighIns) {
     const first = sorted[0];
     const last = sorted[sorted.length - 1];
-    const msDiff = Math.max(1, new Date(last.date) - new Date(first.date));
-    const daysElapsed = Math.max(1, Math.round(msDiff / (1000 * 60 * 60 * 24)));
+    daysElapsed = Math.max(1, Math.round((new Date(last.date) - new Date(first.date)) / 86400000));
     const weeksElapsed = Math.max(0.5, daysElapsed / 7);
+    actualDelta = Number((last.weight - first.weight).toFixed(1));
+    actualRate = Number((actualDelta / weeksElapsed).toFixed(2));
+  }
 
-    const actualDelta = Number((last.weight - first.weight).toFixed(1));
-    const actualRate = Number((actualDelta / weeksElapsed).toFixed(2));
-    const plannedRate = plan.weeklyRate;
-    const progressRatio = Math.min(1, weeksElapsed / Math.max(1, plan.weeks));
-    const expectedAtNow = Number((first.weight + (endW - startW) * progressRatio).toFixed(1));
-    const gapFromPlan = Number((last.weight - expectedAtNow).toFixed(1));
+  let statusBadge = "badge--emerald";
+  let statusTitle = "✅ การกิน & แผน 7 วันมาถูกทาง!";
+  let boxClass = "adaptive-action-box--ok";
+  let coachMsg = "";
+  let suggestedAdj = 0;
+  let actionHeadline = "";
 
-    // Check waist change if recorded
-    const withWaist = sorted.filter((c) => typeof c.waist === "number" && c.waist > 0);
-    const waistDelta = withWaist.length >= 2
-      ? Number((withWaist[withWaist.length - 1].waist - withWaist[0].waist).toFixed(1))
-      : null;
+  const mealGapStr = stats7.mealDiffFromTarget === 0
+    ? "ตรงเป้าพอดี"
+    : `${stats7.mealDiffFromTarget > 0 ? "+" : ""}${stats7.mealDiffFromTarget} kcal`;
 
-    const isLosingGoal = state.goal === "lose_fat" || endW < startW;
-    let statusBadge = "badge--emerald";
-    let statusTitle = "✅ ผลจริงมาถูกทางตามแผน!";
-    let boxClass = "adaptive-action-box--ok";
-    let coachMsg = `น้ำหนักจริงของคุณเปลี่ยนแปลงเฉลี่ย ${actualRate > 0 ? "+" : ""}${actualRate} กก./สัปดาห์ สอดคล้องกับแผน (${plannedRate} กก./สัปดาห์) แสดงว่าเป้าหมาย ${formatNum(plan.targetCalories)} kcal แม่นยำกับร่างกายคุณแล้ว!`;
-    let suggestedAdj = 0;
-    let updatedWeeksText = `~${Math.max(1, Math.round(Math.abs(endW - last.weight) / Math.max(0.2, Math.abs(actualRate || plannedRate))))} สัปดาห์`;
+  // Priority Diagnosis combining Eating (5 meals) + 7-Day Adherence + Real Scale Weight
+  if (isLosingGoal && stats7.mealDiffFromTarget > 150) {
+    statusBadge = "badge--amber";
+    boxClass = "adaptive-action-box--warn";
+    statusTitle = "🍽️ เมนู 5 มื้อตอนนี้แคลอรี่เกินเป้า";
+    coachMsg = `รวมเมนู 5 มื้อในหน้าคุมอาหารอยู่ที่ ${formatNum(stats7.mealKcal)} kcal (เกินเป้า ${mealGapStr}) คู่กับการฝึกสัปดาห์นี้ ${stats7.workoutsDone}/${stats7.targetWorkouts} วัน ทำให้คาดการณ์การเปลี่ยนแปลงอยู่ที่ ${stats7.estKgPerWeekFromPlan > 0 ? "+" : ""}${stats7.estKgPerWeekFromPlan} กก./สัปดาห์ แนะนำสลับเมนูให้แคลอรี่กลับมาใกล้ ${formatNum(plan.targetCalories)} kcal`;
+    actionHeadline = `สลับเมนูในหน้า 'คุมอาหาร' เพื่อลดส่วนเกิน ${stats7.mealDiffFromTarget} kcal/วัน หรือปรับเป้าหมายแคลอรี่`;
+    suggestedAdj = 0;
+  } else if (stats7.workoutsDone < Math.max(1, stats7.targetWorkouts - 1) && stats7.adherencePct < 60) {
+    statusBadge = "badge--blue";
+    boxClass = "adaptive-action-box";
+    statusTitle = "📅 กำลังเก็บความสม่ำเสมอแผน 7 วัน";
+    coachMsg = `จากการกิน 5 มื้อ (${formatNum(stats7.mealKcal)} kcal • โปรตีน ${stats7.mealProtein}g) และการทำแผน 7 วันตอนนี้ (${stats7.adherencePct}% • ฝึกแล้ว ${stats7.workoutsDone}/${stats7.targetWorkouts} วัน • กินตามแผน ${stats7.doneMealSteps}/${stats7.totalMealSteps} มื้อ) คาดว่าจะเปลี่ยนประมาณ ${stats7.estKgPerWeekFromPlan > 0 ? "+" : ""}${stats7.estKgPerWeekFromPlan} กก./สัปดาห์ — หากทำครบ ${stats7.targetWorkouts} วันและติ๊กแผนเกิน 80% จะเห็นผลไวขึ้นชัดเจน!`;
+    actionHeadline = `ยังไม่ต้องรีบลดแคลอรี่ — โฟกัสฝึกให้ครบ ${stats7.targetWorkouts} วัน และทำตามแผน 7 วันให้เกิน 80% ก่อนครับ`;
+    suggestedAdj = 0;
+  } else if (hasWeighIns && isLosingGoal && actualRate > -0.2) {
+    statusBadge = "badge--amber";
+    boxClass = "adaptive-action-box--warn";
+    statusTitle = "⚠️ ทำตามแผนดีแล้ว แต่น้ำหนักจริงลงช้า (ควรปรับจูน)";
+    coachMsg = `คุณทำตามแผน 7 วันได้ ${stats7.adherencePct}% (ฝึก ${stats7.workoutsDone}/${stats7.targetWorkouts} วัน) และกินวันละ ${formatNum(stats7.mealKcal)} kcal แต่น้ำหนักจริง ${daysElapsed} วันที่ผ่านมาเปลี่ยน ${actualDelta} กก. (${actualRate} กก./สัปดาห์) แสดงว่า TDEE จริงต่ำกว่าสูตร แนะนำปรับลดแคลอรี่ลง -150 kcal/วัน`;
+    suggestedAdj = -150;
+    actionHeadline = `ปรับเป้าหมายแคลอรี่จาก ${formatNum(plan.targetCalories)} → ${formatNum(plan.targetCalories - 150)} kcal/วัน เพื่อให้ลดได้ตรงกราฟ`;
+  } else if (hasWeighIns && isLosingGoal && actualRate < -0.95) {
+    statusBadge = "badge--blue";
+    boxClass = "adaptive-action-box--warn";
+    statusTitle = "🚀 ลดไวกว่าแผน (ระวังเสียกล้ามเนื้อ)";
+    coachMsg = `ทำแผน 7 วันได้ ${stats7.adherencePct}% และน้ำหนักจริงลงเร็วมาก (${actualRate} กก./สัปดาห์) แนะนำเติมแคลอรี่ +150 kcal (เน้นโปรตีน/คาร์บ) เพื่อไม่ให้โหยและรักษามวลกล้ามเนื้อ`;
+    suggestedAdj = 150;
+    actionHeadline = `เพิ่มเป้าหมายแคลอรี่เป็น ${formatNum(plan.targetCalories + 150)} kcal/วัน เพื่อลดอย่างยั่งยืน`;
+  } else if (state.goal === "build_muscle" && (stats7.estKgPerWeekFromPlan < 0.08 || (hasWeighIns && actualRate < 0.1))) {
+    statusBadge = "badge--amber";
+    boxClass = "adaptive-action-box--warn";
+    statusTitle = "💪 พลังงานยังไม่พอสำหรับเพิ่มกล้ามเนื้อ";
+    coachMsg = `จากการกิน 5 มื้อ (${formatNum(stats7.mealKcal)} kcal) และฝึก ${stats7.workoutsDone}/${stats7.targetWorkouts} วัน พลังงานสุทธิยังไม่เกินพอสร้างกล้าม แนะนำเพิ่มแคลอรี่ +150 kcal/วัน (เช่น เพิ่มข้าว 1 ทัพพี หรือกล้วย+นม)`;
+    suggestedAdj = 150;
+    actionHeadline = `ปรับเป้าหมายแคลอรี่จาก ${formatNum(plan.targetCalories)} → ${formatNum(plan.targetCalories + 150)} kcal/วัน`;
+  } else {
+    statusBadge = "badge--emerald";
+    boxClass = "adaptive-action-box--ok";
+    statusTitle = "✅ การกิน 5 มื้อ & แผน 7 วันสมดุลยอดเยี่ยม!";
+    coachMsg = `การกิน 5 มื้ออยู่ที่ ${formatNum(stats7.mealKcal)} kcal (โปรตีน ${stats7.mealProtein}g) ร่วมกับแผน 7 วัน (${stats7.adherencePct}% • ฝึก ${stats7.workoutsDone}/${stats7.targetWorkouts} วัน) คำนวณอัตราเปลี่ยนแปลงได้ประมาณ ${stats7.estKgPerWeekFromPlan > 0 ? "+" : ""}${stats7.estKgPerWeekFromPlan} กก./สัปดาห์${hasWeighIns ? ` (น้ำหนักจริงที่ชั่งเปลี่ยน ${actualDelta > 0 ? "+" : ""}${actualDelta} กก.)` : ""} — ทำต่อตามแผนนี้ได้เลย!`;
+    actionHeadline = `คงเป้าหมาย ${formatNum(plan.targetCalories)} kcal/วัน และรักษาความสม่ำเสมอแผน 7 วันให้เกิน 80%`;
+  }
 
-    if (isLosingGoal) {
-      if (actualRate > -0.2) {
-        statusBadge = "badge--amber";
-        boxClass = "adaptive-action-box--warn";
-        if (waistDelta !== null && waistDelta <= -1.0) {
-          statusTitle = "⚡ น้ำหนักชะลอ แต่รอบเอวลดลงจริง!";
-          coachMsg = `น้ำหนักลดช้ากว่ากราฟเล็กน้อย (${actualDelta} กก.) แต่รอบเอวลดลงแล้ว ${Math.abs(waistDelta)} ซม.! แสดงว่าไขมันกำลังลดพร้อมสร้างกล้ามเนื้อ แนะนำคงแผนเดิมอีก 1–2 สัปดาห์ก่อนปรับลดแคลอรี่`;
-          suggestedAdj = 0;
-        } else {
-          statusTitle = "⚠️ น้ำหนักจริงลดช้ากว่าแผน (ควรปรับจูน)";
-          coachMsg = `ผ่านไป ${weeksElapsed.toFixed(1)} สัปดาห์ น้ำหนักจริงเปลี่ยน ${actualDelta > 0 ? "+" : ""}${actualDelta} กก. (ช้ากว่าเส้นคาดการณ์ ${Math.abs(gapFromPlan).toFixed(1)} กก.) สาเหตุมักมาจาก TDEE จริงต่ำกว่าสูตรหรือแคลอรี่แฝง แนะนำปรับลดแคลอรี่ลง -150 kcal/วัน หรือเพิ่มเดินวันละ +2,500 ก้าว`;
-          suggestedAdj = -150;
-          updatedWeeksText = "ต้องปรับแคลอรี่ก่อนจึงจะถึงเป้าตามเวลา";
-        }
-      } else if (actualRate < -0.95) {
-        statusBadge = "badge--blue";
-        boxClass = "adaptive-action-box--warn";
-        statusTitle = "🚀 ลดไวกว่าแผน (ระวังเสียกล้ามเนื้อ)";
-        coachMsg = `คุณลดได้เร็วมาก (${actualRate} กก./สัปดาห์) อาจมีส่วนหนึ่งเป็นน้ำช่วงแรก หากยังลดเร็วเกิน 0.9 กก./สัปดาห์ต่อเนื่อง แนะนำเติมแคลอรี่ +150 kcal (เน้นโปรตีน/คาร์บ) เพื่อไม่ให้โหยและเสียกล้าม`;
-        suggestedAdj = 150;
-      }
-    } else if (state.goal === "build_muscle") {
-      if (actualRate < 0.1) {
-        statusBadge = "badge--amber";
-        boxClass = "adaptive-action-box--warn";
-        statusTitle = "⚠️ น้ำหนักยังไม่ขึ้นตามเป้าเพิ่มกล้าม";
-        coachMsg = `ผ่านไป ${weeksElapsed.toFixed(1)} สัปดาห์ น้ำหนักเปลี่ยน ${actualDelta > 0 ? "+" : ""}${actualDelta} กก. แสดงว่ากินยังไม่เกินการเผาผลาญจริง แนะนำเพิ่มแคลอรี่ +150 kcal/วัน (เช่น เพิ่มข้าว 1 ทัพพี หรือกล้วย+นม)`;
-        suggestedAdj = 150;
-      } else if (actualRate > 0.55) {
-        statusBadge = "badge--amber";
-        boxClass = "adaptive-action-box--warn";
-        statusTitle = "⚠️ ขึ้นเร็วกว่าแผน (เสี่ยงได้ไขมันแถม)";
-        coachMsg = `น้ำหนักขึ้นเฉลี่ย +${actualRate} กก./สัปดาห์ เร็วกว่าช่วงสร้างกล้ามคลีน (0.25–0.4 กก./สัปดาห์) แนะนำลดแคลอรี่ลงเล็กน้อย -150 kcal`;
-        suggestedAdj = -150;
-      }
-    }
+  const remainingKg = Math.abs(endW - (hasWeighIns ? sorted[sorted.length - 1].weight : startW));
+  const effRate = Math.abs(stats7.estKgPerWeekFromPlan) >= 0.15
+    ? Math.abs(stats7.estKgPerWeekFromPlan)
+    : Math.abs(plan.weeklyRate || 0.4);
+  const estWeeksFromPlan = clamp(Math.round(remainingKg / Math.max(0.15, effRate)), 1, 52);
 
-    coachEl.innerHTML = `
-      <div class="adaptive-grid">
-        <div>
-          <span class="badge ${statusBadge}" style="margin-bottom:8px;">${statusTitle}</span>
-          <h3 style="margin-bottom:6px;">ผลวิเคราะห์จากน้ำหนักจริงของคุณ (${daysElapsed} วันที่ผ่านมา)</h3>
-          <p class="small" style="color:var(--ink-2);">${coachMsg}</p>
-          <div class="adaptive-metrics">
-            <div class="adaptive-metric-box">
-              <span>เปลี่ยนแปลงจริง</span>
-              <strong class="${actualDelta <= 0 ? "text-emerald" : "text-amber"}">${actualDelta > 0 ? "+" : ""}${actualDelta} กก.</strong>
-            </div>
-            <div class="adaptive-metric-box">
-              <span>อัตราจริง / สัปดาห์</span>
-              <strong>${actualRate > 0 ? "+" : ""}${actualRate} กก./วิค</strong>
-            </div>
-            <div class="adaptive-metric-box">
-              <span>${waistDelta !== null ? "รอบเอวเปลี่ยน" : "เวลาที่เหลือ (จากผลจริง)"}</span>
-              <strong>${waistDelta !== null ? `${waistDelta > 0 ? "+" : ""}${waistDelta} ซม.` : updatedWeeksText}</strong>
-            </div>
+  coachEl.innerHTML = `
+    <div class="adaptive-grid">
+      <div>
+        <span class="badge ${statusBadge}" style="margin-bottom:8px;">${statusTitle}</span>
+        <h3 style="margin-bottom:6px;">ผลวิเคราะห์จากการกิน 5 มื้อ & แผน 7 วันของคุณ</h3>
+        <p class="small" style="color:var(--ink-2);">${coachMsg}</p>
+        <div class="adaptive-metrics">
+          <div class="adaptive-metric-box">
+            <span>การกิน 5 มื้อ (เทียบเป้า)</span>
+            <strong>${formatNum(stats7.mealKcal)} kcal</strong>
+            <span style="font-size:0.7rem;color:var(--emerald);">${mealGapStr} • โปรตีน ${stats7.mealProtein}g</span>
           </div>
-        </div>
-        <div class="adaptive-action-box ${boxClass}">
-          <strong>🔧 คำแนะนำการปรับแผนรอบถัดไป</strong>
-          <p class="small" style="color:var(--ink-2);">
-            ${suggestedAdj !== 0
-              ? `ปรับเป้าหมายแคลอรี่จาก <strong>${formatNum(plan.targetCalories)}</strong> → <strong>${formatNum(plan.targetCalories + suggestedAdj)} kcal/วัน</strong> เพื่อให้กราฟจริงกลับมาตรงเป้าหมาย`
-              : `คงเป้าหมาย <strong>${formatNum(plan.targetCalories)} kcal/วัน</strong> และบันทึกน้ำหนักทุกเช้าวันอาทิตย์ต่อไป`}
-          </p>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            ${suggestedAdj !== 0 ? `<button type="button" class="btn btn-primary btn-sm" id="applyCalibrationBtn" data-adj="${suggestedAdj}">🔧 ปรับแคลอรี่ ${suggestedAdj > 0 ? "+" : ""}${suggestedAdj} kcal อัตโนมัติ</button>` : ""}
-            ${calAdj !== 0 ? `<button type="button" class="btn btn-outline btn-sm" id="resetCalibrationBtn">รีเซ็ตค่าปรับจูน (${calAdj > 0 ? "+" : ""}${calAdj})</button>` : ""}
+          <div class="adaptive-metric-box">
+            <span>แผน 7 วันสัปดาห์นี้</span>
+            <strong>${stats7.adherencePct}%</strong>
+            <span style="font-size:0.7rem;">ฝึก ${stats7.workoutsDone}/${stats7.targetWorkouts} วัน • กิน ${stats7.doneMealSteps}/${stats7.totalMealSteps} มื้อ</span>
+          </div>
+          <div class="adaptive-metric-box">
+            <span>คาดการณ์จากแผน & การกิน</span>
+            <strong class="${stats7.estKgPerWeekFromPlan <= 0 ? "text-emerald" : "text-amber"}">${stats7.estKgPerWeekFromPlan > 0 ? "+" : ""}${stats7.estKgPerWeekFromPlan} กก./วิค</strong>
+            <span style="font-size:0.7rem;">ถึงเป้าใน ~${estWeeksFromPlan} สัปดาห์${hasWeighIns ? ` (ชั่งจริง ${actualDelta > 0 ? "+" : ""}${actualDelta} กก.)` : ""}</span>
           </div>
         </div>
       </div>
-    `;
-  }
+      <div class="adaptive-action-box ${boxClass}">
+        <strong>🔧 คำแนะนำการปรับแผนรอบถัดไป</strong>
+        <p class="small" style="color:var(--ink-2);">${actionHeadline}</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${suggestedAdj !== 0 ? `<button type="button" class="btn btn-primary btn-sm" id="applyCalibrationBtn" data-adj="${suggestedAdj}">🔧 ปรับแคลอรี่ ${suggestedAdj > 0 ? "+" : ""}${suggestedAdj} kcal อัตโนมัติ</button>` : ""}
+          <button type="button" class="btn btn-outline btn-sm" id="coachJumpDailyBtn">📅 ไปติ๊กแผน 7 วัน</button>
+          <button type="button" class="btn btn-outline btn-sm" id="coachJumpNutriBtn">🥗 ปรับเมนู 5 มื้อ</button>
+          ${calAdj !== 0 ? `<button type="button" class="btn btn-outline btn-sm" id="resetCalibrationBtn">รีเซ็ตค่าปรับจูน (${calAdj > 0 ? "+" : ""}${calAdj})</button>` : ""}
+        </div>
+      </div>
+    </div>
+  `;
 
   const applyBtn = document.getElementById("applyCalibrationBtn");
   if (applyBtn) {
@@ -3715,6 +4010,10 @@ function renderFormulaAndAdaptiveCoach(plan, startW, endW) {
       showToast("รีเซ็ตค่าปรับจูนแคลอรี่กลับเป็นค่าตั้งต้นแล้ว");
     });
   }
+  const jDaily = document.getElementById("coachJumpDailyBtn");
+  if (jDaily) jDaily.addEventListener("click", () => switchTab("daily"));
+  const jNutri = document.getElementById("coachJumpNutriBtn");
+  if (jNutri) jNutri.addEventListener("click", () => switchTab("nutrition"));
 }
 
 function renderProjectionChart(startW, endW, totalWeeks) {
@@ -3828,14 +4127,12 @@ function renderCheckinList() {
   listEl.innerHTML = sorted.map((c) => {
     const diff = Number((c.weight - state.weight).toFixed(1));
     const diffStr = diff === 0 ? "เท่าเริ่มต้น" : `${diff > 0 ? "+" : ""}${diff} กก.`;
-    const waistBadge = c.waist ? `<span class="badge badge--blue num">เอว ${Number(c.waist).toFixed(1)} ซม.</span>` : "";
     return `
       <div class="checkin-item">
         <div class="checkin-left">
           <span class="badge badge--dark num">${c.date}</span>
           <strong class="num">${Number(c.weight).toFixed(1)} กก.</strong>
           <span class="badge badge--emerald">${diffStr}</span>
-          ${waistBadge}
           <span class="muted">${escapeHtml(c.note || "บันทึกประจำสัปดาห์")}</span>
         </div>
         <button type="button" class="checkin-delete" data-del-checkin="${c.id}" title="ลบรายการ">ลบ</button>
@@ -4272,7 +4569,6 @@ function bindEvents() {
     e.preventDefault();
     const date = document.getElementById("logDate").value;
     const weight = parseFloat(document.getElementById("logWeight").value);
-    const waistVal = parseFloat(document.getElementById("logWaist").value);
     const note = document.getElementById("logNote").value.trim();
     if (!date || Number.isNaN(weight)) return;
 
@@ -4280,11 +4576,9 @@ function bindEvents() {
       id: String(Date.now()),
       date,
       weight,
-      waist: Number.isNaN(waistVal) ? null : waistVal,
       note
     });
     document.getElementById("logWeight").value = "";
-    document.getElementById("logWaist").value = "";
     document.getElementById("logNote").value = "";
     saveState();
     renderTimelineTab(calculatePlan());
@@ -4303,10 +4597,10 @@ function bindEvents() {
       };
       // Simulate 4 weeks where weight slows down slightly in weeks 3-4 so user sees adaptive coach trigger!
       state.checkins = [
-        { id: "demo1", date: fmt(28), weight: Number(baseW.toFixed(1)), waist: 86, note: "เริ่มต้นสัปดาห์ที่ 1" },
-        { id: "demo2", date: fmt(21), weight: Number((baseW - 0.5).toFixed(1)), waist: 85.7, note: "สัปดาห์ 2 ลดตามแผน ตัวเบาขึ้น" },
-        { id: "demo3", date: fmt(14), weight: Number((baseW - 0.6).toFixed(1)), waist: 85.6, note: "สัปดาห์ 3 มีกินเลี้ยง 1 มื้อ" },
-        { id: "demo4", date: fmt(7), weight: Number((baseW - 0.5).toFixed(1)), waist: 85.5, note: "สัปดาห์ 4 น้ำหนักเริ่มนิ่ง" }
+        { id: "demo1", date: fmt(28), weight: Number(baseW.toFixed(1)), note: "เริ่มต้นสัปดาห์ที่ 1" },
+        { id: "demo2", date: fmt(21), weight: Number((baseW - 0.5).toFixed(1)), note: "สัปดาห์ 2 ลดตามแผน ตัวเบาขึ้น" },
+        { id: "demo3", date: fmt(14), weight: Number((baseW - 0.6).toFixed(1)), note: "สัปดาห์ 3 มีกินเลี้ยง 1 มื้อ" },
+        { id: "demo4", date: fmt(7), weight: Number((baseW - 0.5).toFixed(1)), note: "สัปดาห์ 4 น้ำหนักเริ่มนิ่ง" }
       ];
       saveState();
       renderTimelineTab(calculatePlan());
